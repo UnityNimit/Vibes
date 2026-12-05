@@ -6,8 +6,10 @@
   import { playlistStore } from '../playlistStore.svelte';
   import { likedStore } from '../likedStore.svelte';
   import { savedStore } from '../savedStore.svelte';
-  import { formatTime } from '../utils';
+  import { formatTime, formatToastLabel, MAX_PLAYLIST_NAME_LENGTH } from '../utils';
   import { navigationStore } from '../navigationStore.svelte';
+  import { mobilePlayerMorph } from '../mobilePlayerMorph';
+  import { clamp, evaluateCriticalSpring } from '../spring';
   import { songContextMenu } from '../songContextMenuStore.svelte';
   import { popItem } from '../popAction';
   import TrackImage from './TrackImage.svelte';
@@ -31,18 +33,87 @@
 
   let isMobileView = $state(isMobile());
 
-  onMount(() => {
-    isMobileView = isMobile();
-  });
+  type RightPanelMode = 'similar' | 'collection';
 
-  let showSimilarMobile = $state(false);
+  let hasCollectionContext = $derived(player.currentContext.type !== 'search');
+
+  let mobileDrawer = $state<RightPanelMode | null>(null);
+  let swipeMountingDrawer = $state<RightPanelMode | null>(null);
   let showMobilePlaylistMenu = $state(false);
   let isCreatingPlaylist = $state(false);
   let newPlaylistInput = $state('');
 
-  // Hierarchical back button navigation registrations
+  // Morph & chrome element refs registered cleanly with mobilePlayerMorph
+  let sheetSurfaceEl = $state<HTMLDivElement | null>(null);
+  let heroArtSlotEl = $state<HTMLDivElement | null>(null);
+  let heroArtTransformEl = $state<HTMLDivElement | null>(null);
+  let heroVinylEl = $state<HTMLDivElement | null>(null);
+  let topChromeEl = $state<HTMLDivElement | null>(null);
+  let bottomChromeEl = $state<HTMLDivElement | null>(null);
+
+  let desktopPanel = $state<RightPanelMode | null>(null);
+  let lastDesktopPanel = $state<RightPanelMode>('similar');
+  let showDesktopPanel = $derived(desktopPanel !== null);
+  let activeDesktopPanel = $derived<RightPanelMode>(desktopPanel ?? lastDesktopPanel);
+
+  function maybePop(node: HTMLElement, opts: { enabled: boolean; index: number }) {
+    let activeHandle = opts.enabled ? popItem(node, opts.index) : null;
+    return {
+      update(nextOpts: { enabled: boolean; index: number }) {
+        if (nextOpts.enabled && !activeHandle) {
+          activeHandle = popItem(node, nextOpts.index);
+        } else if (!nextOpts.enabled && activeHandle) {
+          activeHandle.destroy();
+          activeHandle = null;
+        }
+      },
+      destroy() {
+        activeHandle?.destroy();
+        activeHandle = null;
+      }
+    };
+  }
+
+  function openMobileDrawer(mode: RightPanelMode) {
+    if (mode === 'collection' && !hasCollectionContext) return;
+    if (!drawerMounted[mode]) {
+      drawerMounted[mode] = true;
+      if (mode === 'collection') {
+        syncCollectionScrollToActive();
+      }
+      requestAnimationFrame(() => {
+        if (!isVisible) return;
+        mobileDrawer = mode;
+      });
+      return;
+    }
+    mobileDrawer = mode;
+  }
+
+  function toggleDesktopPanel(mode: RightPanelMode) {
+    if (mode === 'collection' && !hasCollectionContext) return;
+    lastDesktopPanel = mode;
+    const opening = desktopPanel !== mode;
+    desktopPanel = opening ? mode : null;
+    if (opening) {
+      const label = mode === 'similar' ? 'Similar songs' : formatToastLabel(collectionTitle, 20) || 'Playlist';
+      navigationStore.showToastNotification(label, 1200, 'neutral');
+    } else {
+      navigationStore.showToastNotification(mode === 'similar' ? 'Similar hidden' : 'List hidden', 1100, 'neutral');
+    }
+  }
+
+  // Auto-close collection drawer/panel if playback leaves playlist/liked/saved context
   $effect(() => {
-    if (isCreatingPlaylist) {
+    if (!hasCollectionContext) {
+      if (mobileDrawer === 'collection') mobileDrawer = null;
+      if (desktopPanel === 'collection') desktopPanel = null;
+    }
+  });
+
+  // Hierarchical back button navigation registrations (only active while NowPlayingView is visible)
+  $effect(() => {
+    if (isVisible && isCreatingPlaylist) {
       return navigationStore.register('np_create_playlist', 60, () => {
         isCreatingPlaylist = false;
         return true;
@@ -51,7 +122,7 @@
   });
 
   $effect(() => {
-    if (showMobilePlaylistMenu) {
+    if (isVisible && showMobilePlaylistMenu) {
       return navigationStore.register('np_playlist_menu', 50, () => {
         showMobilePlaylistMenu = false;
         isCreatingPlaylist = false;
@@ -61,16 +132,16 @@
   });
 
   $effect(() => {
-    if (showSimilarMobile) {
-      return navigationStore.register('np_similar_drawer', 40, () => {
-        showSimilarMobile = false;
+    if (isVisible && mobileDrawer !== null) {
+      return navigationStore.register('np_queue_drawer', 40, () => {
+        mobileDrawer = null;
         return true;
       });
     }
   });
 
   $effect(() => {
-    if (player.showLyrics) {
+    if (isVisible && player.showLyrics) {
       return navigationStore.register('np_lyrics', 35, () => {
         player.showLyrics = false;
         return true;
@@ -79,9 +150,9 @@
   });
 
   $effect(() => {
-    if (!isMobileView && showSimilar) {
-      return navigationStore.register('np_similar_desktop', 25, () => {
-        showSimilar = false;
+    if (isVisible && !isMobileView && desktopPanel !== null) {
+      return navigationStore.register('np_queue_desktop', 25, () => {
+        desktopPanel = null;
         return true;
       });
     }
@@ -92,13 +163,13 @@
   );
 
   async function handleCreatePlaylistMobile() {
-    const name = newPlaylistInput.trim();
-    if (!name) return;
-    const pl = await playlistStore.create(name);
-    if (pl && player.currentSong) {
+    const pl = await playlistStore.create(newPlaylistInput);
+    if (!pl) return;
+    if (player.currentSong) {
       await playlistStore.toggleSong(pl.id, player.currentSong);
     }
     newPlaylistInput = '';
+    isCreatingPlaylist = false;
   }
 
   let lyricsContainerEl = $state<HTMLDivElement | null>(null);
@@ -116,13 +187,13 @@
   let isArtistOverflowing = $state<boolean>(false);
   let marqueeArtistDuration = $state<number>(10);
 
-  // Similar Songs State (Split view slide animation & infinite pagination from player)
-  let showSimilar = $state<boolean>(false);
+  // Dual Queue Lists State (Top-Right: live Similar Songs, Bottom-Right: Playlist/Liked/Saved collection)
   let similarSongs = $derived(player.similarSongs);
-  let similarContinuationToken = $derived(player.similarContinuationToken);
   let isLoadingSimilar = $derived(player.isLoadingSimilar);
   let isLoadingMoreSimilar = $derived(player.isLoadingMoreSimilar);
   let similarScrollEl = $state<HTMLDivElement | null>(null);
+  let collectionScrollEl = $state<HTMLDivElement | null>(null);
+  let lastScrolledSimilarSeed: string | null = null;
 
   function getCleanArtist(song: { title: string; artist: string; album?: string }): string {
     const art = (song.artist || '').trim();
@@ -194,7 +265,6 @@
   });
 
   function handleSimilarScroll(e: Event) {
-    if (player.currentContext.type !== 'search') return;
     const el = e.target as HTMLElement;
     if (!el || !player.similarContinuationToken || player.isLoadingMoreSimilar || player.isLoadingSimilar) return;
     const threshold = 1000;
@@ -203,7 +273,7 @@
     }
   }
 
-  let displayedSongs = $derived.by<Song[]>(() => {
+  let collectionSongs = $derived.by<Song[]>(() => {
     if (player.currentContext.type === 'playlist') {
       const pl = playlistStore.playlists.find((p) => p.id === player.currentContext.playlistId);
       return pl ? pl.songs : player.currentContext.songs;
@@ -221,55 +291,624 @@
         thumb: i.thumb,
       }));
     }
-    return similarSongs;
+    return [];
   });
 
-  let queueTitle = $derived.by(() => {
+  let collectionTitle = $derived.by(() => {
     if (player.currentContext.type === 'liked') return 'Liked Songs';
     if (player.currentContext.type === 'saved') return player.currentContext.title || 'Saved Tracks';
     if (player.currentContext.type === 'playlist') {
       const pl = playlistStore.playlists.find((p) => p.id === player.currentContext.playlistId);
       return pl?.name || player.currentContext.title || 'Playlist';
     }
-    return 'Similar Vibes';
+    return '';
   });
 
-  let totalTracks = $derived(displayedSongs.length + player.userQueue.length);
+  let similarTotalTracks = $derived(
+    similarSongs.length + (!hasCollectionContext ? player.userQueue.length : 0)
+  );
+  let collectionTotalTracks = $derived(
+    collectionSongs.length + (hasCollectionContext ? player.userQueue.length : 0)
+  );
 
+  // Sync player.isSimilarPanelOpen and ensure Similar Songs matches the playing track
   $effect(() => {
-    if (player.currentContext.type === 'search' && player.currentSong?.id && player.similarSongs.length === 0) {
-      player.loadSimilarQueue(player.currentSong.id);
+    const similarOpen = isVisible && (isMobileView ? mobileDrawer === 'similar' : desktopPanel === 'similar');
+    player.isSimilarPanelOpen = similarOpen;
+    if (similarOpen) {
+      player.ensureSimilarLoaded();
     }
   });
 
+  // Scroll Similar Songs back to top when its seed changes to a new song
   $effect(() => {
-    if ((showSimilar || showSimilarMobile) && player.currentContext.type !== 'search' && player.currentSong?.id) {
+    const seed = player.similarSeedId;
+    const similarOpen = isMobileView ? mobileDrawer === 'similar' : desktopPanel === 'similar';
+    if (similarOpen && seed && seed !== lastScrolledSimilarSeed) {
+      lastScrolledSimilarSeed = seed;
       requestAnimationFrame(() => {
-        if (!similarScrollEl) return;
-        const activeNode = similarScrollEl.querySelector(`[data-song-id="${player.currentSong?.id}"]`) as HTMLElement;
+        if (similarScrollEl) similarScrollEl.scrollTop = 0;
+      });
+    }
+  });
+
+  // Sync mobile collection scrollTop cleanly in O(1) without layout thrash or competing smooth scroll
+  $effect(() => {
+    const activeId = player.currentSong?.id;
+    const songsLen = collectionSongs.length;
+    if (!isVisible || !isMobileView || !hasCollectionContext || !activeId || songsLen === 0) return;
+
+    const isCollectionOpen = mobileDrawer === 'collection';
+    if (isCollectionOpen) {
+      if (activeId !== lastCollectionSyncedSongId) {
+        lastCollectionSyncedSongId = activeId;
+        const activeIdx = collectionSongs.findIndex((s) => s.id === activeId);
+        if (activeIdx >= 0 && collectionScrollEl) {
+          const vpH = collectionScrollEl.clientHeight || drawerViewportH.collection || 600;
+          const queueHeaderPx = hasCollectionContext && player.userQueue.length > 0
+            ? player.userQueue.length * COMPACT_ROW_STRIDE + COMPACT_DIVIDER_STRIDE
+            : 0;
+          const targetTop = Math.max(0, queueHeaderPx + activeIdx * COMPACT_ROW_STRIDE - vpH / 2 + COMPACT_ROW_HEIGHT / 2);
+          drawerViewportH.collection = vpH;
+          drawerScrollTop.collection = targetTop;
+          // Instant jump when just opened; only smooth scroll if already open and changing tracks
+          const shouldSmooth = !drawerAnimating.collection && swipeMode !== 'open-drawer';
+          requestAnimationFrame(() => {
+            if (!collectionScrollEl) return;
+            collectionScrollEl.scrollTo({ top: targetTop, behavior: shouldSmooth ? 'smooth' : 'instant' });
+          });
+        }
+      }
+      return;
+    }
+
+    if (activeId !== lastCollectionSyncedSongId && drawerMounted.collection) {
+      lastCollectionSyncedSongId = activeId;
+      syncCollectionScrollToActive();
+    }
+  });
+
+  // Scroll desktop Collection panel smoothly to active track when opened or changed
+  $effect(() => {
+    const collectionOpen = isVisible && !isMobileView && desktopPanel === 'collection';
+    const activeId = player.currentSong?.id;
+    if (collectionOpen && hasCollectionContext && activeId && collectionScrollEl) {
+      requestAnimationFrame(() => {
+        const container = collectionScrollEl;
+        if (!container) return;
+        const activeNode = container.querySelector(`[data-song-id="${activeId}"]`) as HTMLElement | null;
         if (activeNode) {
-          activeNode.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          const targetTop = Math.max(
+            0,
+            activeNode.offsetTop - container.clientHeight / 2 + activeNode.offsetHeight / 2
+          );
+          container.scrollTo({ top: targetTop, behavior: 'smooth' });
         }
       });
     }
   });
 
-  function playRightColumnSong(song: Song, index: number) {
-    if (player.currentContext.type === 'search') {
-      const qIdx = player.queue.findIndex((s) => s.id === song.id);
-      if (qIdx !== -1) {
-        player.queueIndex = qIdx;
-        player.play(song);
-      } else {
-        player.play(song, { type: 'search', title: 'Similar Vibes', songs: player.similarSongs }, index);
-      }
-    } else {
-      player.play(song, { ...player.currentContext, songs: displayedSongs }, index);
-    }
+  function playSimilarSong(song: Song, index: number) {
+    player.play(song, { type: 'search', title: 'Similar Vibes', songs: player.similarSongs }, index);
+  }
+
+  function playCollectionSong(song: Song, index: number) {
+    if (!hasCollectionContext) return;
+    player.play(song, { ...player.currentContext, songs: collectionSongs }, index);
   }
 
   function toggleLyrics() {
     player.showLyrics = !player.showLyrics;
+    navigationStore.showToastNotification(player.showLyrics ? 'Lyrics on' : 'Lyrics off', 1100, 'neutral');
+  }
+
+  // Mobile sheet + horizontal queue drawer gestures (Direct GPU compositor + unlimited-FPS spring physics)
+  const COMPACT_ROW_HEIGHT = 66;
+  const COMPACT_ROW_GAP = 6;
+  const COMPACT_ROW_STRIDE = COMPACT_ROW_HEIGHT + COMPACT_ROW_GAP;
+  const COMPACT_DIVIDER_STRIDE = 22; // h-4 (16px) + mb-[6px]
+
+  let mobileRootEl = $state<HTMLDivElement | null>(null);
+  let drawerMounted = $state<Record<RightPanelMode, boolean>>({ similar: false, collection: false });
+  let drawerAnimating = $state<Record<RightPanelMode, boolean>>({ similar: false, collection: false });
+  let isDrawerScrollingBlocked = $state<boolean>(false);
+  let drawerScrollTop = $state<Record<RightPanelMode, number>>({ similar: 0, collection: 0 });
+  let drawerViewportH = $state<Record<RightPanelMode, number>>({ similar: 680, collection: 680 });
+  let lastCollectionSyncedSongId: string | null = null;
+  let prewarmTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const drawerEls: Record<RightPanelMode, HTMLElement | null> = { similar: null, collection: null };
+  const drawerRatio: Record<RightPanelMode, number> = { similar: 1, collection: 1 };
+  const drawerVel: Record<RightPanelMode, number> = { similar: 0, collection: 0 };
+  const drawerTarget: Record<RightPanelMode, 0 | 1> = { similar: 1, collection: 1 };
+  const drawerRaf: Record<RightPanelMode, number | null> = { similar: null, collection: null };
+  const scrollRaf: Record<RightPanelMode, number | null> = { similar: null, collection: null };
+  let drawerDragRaf: number | null = null;
+
+  const DRAWER_SPRING_OMEGA = 18.2;
+
+  function syncCollectionScrollToActive() {
+    if (!hasCollectionContext || !player.currentSong) return;
+    const activeIdx = collectionSongs.findIndex((s) => s.id === player.currentSong?.id);
+    const vpH = collectionScrollEl?.clientHeight || drawerViewportH.collection || 640;
+    drawerViewportH.collection = vpH;
+    if (activeIdx < 0) return;
+    const queueHeaderPx = hasCollectionContext && player.userQueue.length > 0
+      ? player.userQueue.length * COMPACT_ROW_STRIDE + COMPACT_DIVIDER_STRIDE
+      : 0;
+    const targetTop = Math.max(0, queueHeaderPx + activeIdx * COMPACT_ROW_STRIDE - vpH / 2 + COMPACT_ROW_HEIGHT / 2);
+    drawerScrollTop.collection = targetTop;
+    requestAnimationFrame(() => {
+      if (collectionScrollEl) {
+        collectionScrollEl.scrollTop = targetTop;
+      }
+    });
+  }
+
+  function handleDrawerScroll(mode: RightPanelMode, e: Event) {
+    const el = e.currentTarget as HTMLElement | null;
+    if (!el) return;
+    if (mode === 'similar') {
+      handleSimilarScroll(e);
+    }
+    if (scrollRaf[mode] !== null) return;
+    scrollRaf[mode] = requestAnimationFrame(() => {
+      scrollRaf[mode] = null;
+      const scroller = mode === 'similar' ? similarScrollEl : collectionScrollEl;
+      if (!scroller) return;
+      const vpH = scroller.clientHeight;
+      if (vpH > 0 && Math.abs(vpH - drawerViewportH[mode]) > 8) {
+        drawerViewportH[mode] = vpH;
+      }
+      const nextTop = scroller.scrollTop;
+      // Quantize reactive updates to row boundaries (+ extremes) so 120Hz scrolling runs off main thread
+      const curBucket = Math.floor(drawerScrollTop[mode] / COMPACT_ROW_STRIDE);
+      const nextBucket = Math.floor(nextTop / COMPACT_ROW_STRIDE);
+      if (curBucket !== nextBucket || nextTop <= 2) {
+        drawerScrollTop[mode] = nextTop;
+      }
+    });
+  }
+
+  function applyDrawerPose(mode: RightPanelMode) {
+    const el = drawerEls[mode];
+    if (!el) return;
+    const ratio = clamp(drawerRatio[mode], 0, 1);
+    const active = isVisible && (ratio < 0.998 || drawerTarget[mode] === 0);
+    if (ratio <= 0.0005) {
+      el.style.transform = 'translate3d(0px, 0, 0)';
+    } else if (ratio >= 0.9995) {
+      el.style.transform = 'translate3d(100%, 0, 0)';
+    } else {
+      const w = swipeDragWidth > 0 ? swipeDragWidth : el.clientWidth;
+      el.style.transform = w > 0
+        ? `translate3d(${(ratio * w).toFixed(2)}px, 0, 0)`
+        : `translate3d(${(ratio * 100).toFixed(3)}%, 0, 0)`;
+    }
+    el.style.visibility = active ? 'visible' : 'hidden';
+    el.style.pointerEvents = active ? 'auto' : 'none';
+  }
+
+  function clearPrewarmTimer() {
+    if (prewarmTimer) {
+      clearTimeout(prewarmTimer);
+      prewarmTimer = null;
+    }
+  }
+
+  function resetMobileDrawersImmediate() {
+    clearPrewarmTimer();
+    if (drawerDragRaf !== null) {
+      cancelAnimationFrame(drawerDragRaf);
+      drawerDragRaf = null;
+    }
+    const modes: RightPanelMode[] = ['similar', 'collection'];
+    for (const m of modes) {
+      cancelDrawerRaf(m);
+      if (scrollRaf[m] !== null) {
+        cancelAnimationFrame(scrollRaf[m]!);
+        scrollRaf[m] = null;
+      }
+      drawerRatio[m] = 1;
+      drawerVel[m] = 0;
+      drawerTarget[m] = 1;
+      drawerAnimating[m] = false;
+      applyDrawerPose(m);
+      drawerMounted[m] = false;
+    }
+    isDrawerScrollingBlocked = false;
+    mobileDrawer = null;
+    swipeMountingDrawer = null;
+    swipeMode = 'none';
+    swipeTargetDrawer = null;
+    lastCollectionSyncedSongId = null;
+    showMobilePlaylistMenu = false;
+    isCreatingPlaylist = false;
+  }
+
+  function drawerRef(node: HTMLElement, mode: RightPanelMode) {
+    drawerEls[mode] = node;
+    applyDrawerPose(mode);
+    return {
+      destroy() {
+        if (drawerEls[mode] === node) drawerEls[mode] = null;
+      }
+    };
+  }
+
+  function cancelDrawerRaf(mode: RightPanelMode) {
+    const id = drawerRaf[mode];
+    if (id !== null) {
+      cancelAnimationFrame(id);
+      drawerRaf[mode] = null;
+    }
+    drawerAnimating[mode] = false;
+  }
+
+  function animateDrawer(mode: RightPanelMode, target: 0 | 1, initialVel?: number) {
+    cancelDrawerRaf(mode);
+    if (drawerDragRaf !== null) {
+      cancelAnimationFrame(drawerDragRaf);
+      drawerDragRaf = null;
+    }
+    drawerTarget[mode] = target;
+    if (target === 0 && !drawerMounted[mode]) {
+      drawerMounted[mode] = true;
+    }
+
+    const startRatio = drawerRatio[mode];
+    const startVel = initialVel !== undefined ? initialVel : drawerVel[mode];
+    if (Math.abs(startRatio - target) < 0.001 && Math.abs(startVel) < 0.01) {
+      drawerRatio[mode] = target;
+      drawerVel[mode] = 0;
+      drawerAnimating[mode] = false;
+      isDrawerScrollingBlocked = false;
+      applyDrawerPose(mode);
+      return;
+    }
+
+    drawerAnimating[mode] = true;
+    isDrawerScrollingBlocked = true;
+    const startTime = performance.now();
+    const tick = (now: number) => {
+      const sample = evaluateCriticalSpring(
+        startRatio,
+        startVel,
+        target,
+        DRAWER_SPRING_OMEGA,
+        (now - startTime) / 1000
+      );
+      drawerRatio[mode] = clamp(sample.value, 0, 1);
+      drawerVel[mode] = sample.velocity;
+      applyDrawerPose(mode);
+
+      if (sample.done) {
+        drawerRaf[mode] = null;
+        drawerAnimating[mode] = false;
+        isDrawerScrollingBlocked = false;
+        drawerRatio[mode] = target;
+        drawerVel[mode] = 0;
+        applyDrawerPose(mode);
+      } else {
+        drawerRaf[mode] = requestAnimationFrame(tick);
+      }
+    };
+
+    drawerRaf[mode] = requestAnimationFrame(tick);
+  }
+
+  onMount(() => {
+    isMobileView = isMobile();
+    mobilePlayerMorph.setOnDragStart(() => {
+      if (mobileDrawer !== null || drawerRatio.similar < 0.99 || drawerRatio.collection < 0.99) {
+        resetMobileDrawersImmediate();
+      }
+      showMobilePlaylistMenu = false;
+      isCreatingPlaylist = false;
+    });
+    return () => {
+      mobilePlayerMorph.setOnDragStart(null);
+      clearPrewarmTimer();
+      cancelDrawerRaf('similar');
+      cancelDrawerRaf('collection');
+      if (scrollRaf.similar !== null) cancelAnimationFrame(scrollRaf.similar);
+      if (scrollRaf.collection !== null) cancelAnimationFrame(scrollRaf.collection);
+      if (drawerDragRaf !== null) cancelAnimationFrame(drawerDragRaf);
+      mobilePlayerMorph.setNowPlayingElements({
+        sheetSurfaceEl: null,
+        heroArtSlotEl: null,
+        heroArtTransformEl: null,
+        heroVinylEl: null,
+        topChromeEl: null,
+        bottomChromeEl: null,
+      });
+    };
+  });
+
+  // Always dismiss transient drawers & sheets cleanly whenever Now Playing collapses to Bottom Player;
+  // when Now Playing settles open, pre-warm windowed drawers so left-swipe & arrow open at 120 FPS.
+  $effect(() => {
+    if (!isVisible) {
+      resetMobileDrawersImmediate();
+      return;
+    }
+    if (!isMobileView || !player.currentSong) return;
+
+    clearPrewarmTimer();
+    const collectActive = hasCollectionContext;
+    prewarmTimer = setTimeout(() => {
+      prewarmTimer = null;
+      if (!isVisible) return;
+      const rootRect = mobileRootEl?.getBoundingClientRect();
+      if (rootRect && rootRect.width > 0) {
+        swipeDragWidth = rootRect.width;
+        const estVp = Math.max(400, rootRect.height - 80);
+        drawerViewportH.similar = estVp;
+        drawerViewportH.collection = estVp;
+      }
+      drawerMounted.similar = true;
+      player.ensureSimilarLoaded();
+      if (collectActive) {
+        drawerMounted.collection = true;
+        syncCollectionScrollToActive();
+      }
+    }, 260);
+
+    return () => clearPrewarmTimer();
+  });
+
+  $effect(() => {
+    if (isMobileView && player.currentSong && heroArtSlotEl) {
+      mobilePlayerMorph.setNowPlayingElements({
+        sheetSurfaceEl,
+        heroArtSlotEl,
+        heroArtTransformEl,
+        heroVinylEl,
+        topChromeEl,
+        bottomChromeEl,
+      });
+    } else if (!player.currentSong) {
+      mobilePlayerMorph.setNowPlayingElements({
+        sheetSurfaceEl: null,
+        heroArtSlotEl: null,
+        heroArtTransformEl: null,
+        heroVinylEl: null,
+        topChromeEl: null,
+        bottomChromeEl: null,
+      });
+    }
+  });
+
+  $effect(() => {
+    const activeMode = mobileDrawer;
+    if (!isMobileView) return;
+    if (activeMode !== null) {
+      drawerMounted[activeMode] = true;
+    }
+    const modes: RightPanelMode[] = ['similar', 'collection'];
+    for (const m of modes) {
+      if (swipeMode === 'open-drawer' && swipeTargetDrawer === m) continue;
+      if (swipeMode === 'close-drawer' && mobileDrawer === m) continue;
+      const want: 0 | 1 = activeMode === m ? 0 : 1;
+      if (drawerTarget[m] !== want || (drawerRaf[m] === null && Math.abs(drawerRatio[m] - want) > 0.001)) {
+        animateDrawer(m, want);
+      }
+    }
+  });
+
+  let swipeMode: 'none' | 'sheet-vertical' | 'open-drawer' | 'close-drawer' | 'ignored' = 'none';
+  let swipeTargetDrawer: RightPanelMode | null = null;
+  let swipeStartX = 0;
+  let swipeStartY = 0;
+  let swipeLastX = 0;
+  let swipeLastTime = 0;
+  let swipeSmoothedVelX = 0;
+  let swipeDragWidth = 380;
+  let swipeStartedInLyrics = false;
+  let swipeStartedInDrawerHeader = false;
+  let potentialLeftDrawer: RightPanelMode = 'similar';
+  let suppressClickUntil = 0;
+
+  function handleMobileTouchStart(e: TouchEvent) {
+    const canTouchSheet = isVisible || mobilePlayerMorph.getProgress() > 0.08;
+    if (!isMobileView || !canTouchSheet || showMobilePlaylistMenu || isCreatingPlaylist || e.touches.length !== 1) {
+      swipeMode = 'none';
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('[data-no-card-swipe], canvas, input, textarea')) {
+      swipeMode = 'none';
+      return;
+    }
+
+    const touch = e.touches[0];
+    swipeStartX = touch.clientX;
+    swipeStartY = touch.clientY;
+    swipeLastX = touch.clientX;
+    swipeLastTime = performance.now();
+    swipeSmoothedVelX = 0;
+    swipeMode = 'none';
+    swipeTargetDrawer = null;
+    swipeStartedInLyrics = Boolean(lyricsContainerEl && lyricsContainerEl.contains(target));
+    swipeStartedInDrawerHeader = Boolean(target?.closest('[data-drawer-header]'));
+
+    const rect = mobileRootEl?.getBoundingClientRect();
+    swipeDragWidth = rect && rect.width > 0 ? rect.width : (typeof window !== 'undefined' ? window.innerWidth : 380);
+    const midY = rect ? rect.top + rect.height / 2 : (typeof window !== 'undefined' ? window.innerHeight : 800) / 2;
+    potentialLeftDrawer = hasCollectionContext && swipeStartY >= midY ? 'collection' : 'similar';
+  }
+
+  function handleMobileTouchMove(e: TouchEvent) {
+    if (!isMobileView || e.touches.length !== 1 || swipeMode === 'ignored') return;
+    if (showMobilePlaylistMenu || isCreatingPlaylist) return;
+
+    const touch = e.touches[0];
+    const dx = touch.clientX - swipeStartX;
+    const dy = touch.clientY - swipeStartY;
+    const now = performance.now();
+    const dtMs = now - swipeLastTime;
+    if (dtMs >= 2) {
+      const instVx = ((touch.clientX - swipeLastX) / dtMs) * 1000;
+      swipeSmoothedVelX = swipeSmoothedVelX * 0.45 + instVx * 0.55;
+      swipeLastX = touch.clientX;
+      swipeLastTime = now;
+    }
+
+    if (swipeMode === 'none') {
+      if (Math.hypot(dx, dy) < 8) return;
+
+      if (mobileDrawer !== null) {
+        if (dx > 8 && Math.abs(dx) > Math.abs(dy) * 1.1) {
+          const closingMode = mobileDrawer;
+          swipeMode = 'close-drawer';
+          swipeTargetDrawer = closingMode;
+          isDrawerScrollingBlocked = true;
+          cancelDrawerRaf(closingMode);
+          drawerRatio[closingMode] = clamp(dx / swipeDragWidth, 0, 1);
+          applyDrawerPose(closingMode);
+          if (e.cancelable) e.preventDefault();
+        } else if (swipeStartedInDrawerHeader && dy > 8 && Math.abs(dy) > Math.abs(dx) * 1.1) {
+          resetMobileDrawersImmediate();
+          swipeMode = 'sheet-vertical';
+          mobilePlayerMorph.beginDrag(touch.clientY);
+          if (e.cancelable) e.preventDefault();
+        } else if (Math.hypot(dx, dy) > 14) {
+          swipeMode = 'ignored';
+        }
+        return;
+      }
+
+      const drawersClear = drawerRatio.similar > 0.96 && drawerRatio.collection > 0.96;
+      if (isVisible && drawersClear && dx < -8 && Math.abs(dx) > Math.abs(dy) * 1.1 && mobilePlayerMorph.getProgress() > 0.85) {
+        const openingMode = potentialLeftDrawer;
+        swipeMode = 'open-drawer';
+        swipeTargetDrawer = openingMode;
+        swipeMountingDrawer = openingMode;
+        isDrawerScrollingBlocked = true;
+        if (!drawerMounted[openingMode]) {
+          drawerMounted[openingMode] = true;
+          if (openingMode === 'collection') {
+            syncCollectionScrollToActive();
+          }
+        }
+        cancelDrawerRaf(openingMode);
+        drawerRatio[openingMode] = clamp(1 + dx / swipeDragWidth, 0, 1);
+        applyDrawerPose(openingMode);
+        if (openingMode === 'similar') {
+          player.ensureSimilarLoaded();
+        }
+        if (e.cancelable) e.preventDefault();
+      } else {
+        const catchingMidFlight = mobilePlayerMorph.getProgress() < 0.995;
+        const verticalTrigger = dy > 8 || (catchingMidFlight && dy < -8);
+        if (verticalTrigger && Math.abs(dy) > Math.abs(dx) * 1.1) {
+          const lyricsScrollable =
+            !catchingMidFlight &&
+            player.showLyrics &&
+            swipeStartedInLyrics &&
+            lyricsContainerEl &&
+            lyricsContainerEl.scrollHeight > lyricsContainerEl.clientHeight + 4 &&
+            lyricsContainerEl.scrollTop > 2;
+          if (lyricsScrollable) {
+            swipeMode = 'ignored';
+            return;
+          }
+          swipeMode = 'sheet-vertical';
+          mobilePlayerMorph.beginDrag(touch.clientY);
+          if (e.cancelable) e.preventDefault();
+        } else if (Math.hypot(dx, dy) > 14) {
+          swipeMode = 'ignored';
+        }
+      }
+      return;
+    }
+
+    if (swipeMode === 'sheet-vertical') {
+      mobilePlayerMorph.updateDrag(touch.clientY);
+      if (e.cancelable) e.preventDefault();
+    } else if (swipeMode === 'open-drawer' && swipeTargetDrawer) {
+      const m = swipeTargetDrawer;
+      drawerRatio[m] = clamp(1 + dx / swipeDragWidth, 0, 1);
+      if (drawerDragRaf === null) {
+        drawerDragRaf = requestAnimationFrame(() => {
+          drawerDragRaf = null;
+          if (swipeMode === 'open-drawer' && swipeTargetDrawer) {
+            applyDrawerPose(swipeTargetDrawer);
+          }
+        });
+      }
+      if (e.cancelable) e.preventDefault();
+    } else if (swipeMode === 'close-drawer' && swipeTargetDrawer) {
+      const m = swipeTargetDrawer;
+      drawerRatio[m] = clamp(dx / swipeDragWidth, 0, 1);
+      if (drawerDragRaf === null) {
+        drawerDragRaf = requestAnimationFrame(() => {
+          drawerDragRaf = null;
+          if (swipeMode === 'close-drawer' && swipeTargetDrawer) {
+            applyDrawerPose(swipeTargetDrawer);
+          }
+        });
+      }
+      if (e.cancelable) e.preventDefault();
+    }
+  }
+
+  function handleMobileTouchEnd(e: TouchEvent) {
+    const mode = swipeMode;
+    const targetDrawer = swipeTargetDrawer;
+    swipeMode = 'none';
+    swipeTargetDrawer = null;
+    swipeMountingDrawer = null;
+    if (drawerDragRaf !== null) {
+      cancelAnimationFrame(drawerDragRaf);
+      drawerDragRaf = null;
+    }
+    if (mode === 'none' || mode === 'ignored') {
+      if (!drawerAnimating.similar && !drawerAnimating.collection) {
+        isDrawerScrollingBlocked = false;
+      }
+      return;
+    }
+
+    const cancelled = e.type === 'touchcancel';
+
+    if (mode === 'sheet-vertical') {
+      isDrawerScrollingBlocked = false;
+      suppressClickUntil = Date.now() + 280;
+      mobilePlayerMorph.endDrag(cancelled);
+      return;
+    }
+
+    const staleMs = performance.now() - swipeLastTime;
+    const releaseVelRatio = staleMs < 95 ? clamp(swipeSmoothedVelX / swipeDragWidth, -6, 6) : 0;
+
+    if (mode === 'open-drawer' && targetDrawer) {
+      suppressClickUntil = Date.now() + 280;
+      applyDrawerPose(targetDrawer);
+      const shouldOpen = !cancelled && (releaseVelRatio < -0.48 || (Math.abs(releaseVelRatio) <= 0.48 && drawerRatio[targetDrawer] < 0.78));
+      animateDrawer(targetDrawer, shouldOpen ? 0 : 1, releaseVelRatio);
+      if (shouldOpen) {
+        mobileDrawer = targetDrawer;
+      }
+      return;
+    }
+
+    if (mode === 'close-drawer' && targetDrawer) {
+      suppressClickUntil = Date.now() + 280;
+      applyDrawerPose(targetDrawer);
+      const shouldClose = !cancelled && (releaseVelRatio > 0.48 || (Math.abs(releaseVelRatio) <= 0.48 && drawerRatio[targetDrawer] > 0.22));
+      animateDrawer(targetDrawer, shouldClose ? 1 : 0, releaseVelRatio);
+      if (shouldClose) {
+        mobileDrawer = null;
+      }
+    }
+  }
+
+  function handleMobileClickCapture(e: MouseEvent) {
+    if (Date.now() < suppressClickUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
   }
 
   let isTouchDragging = false;
@@ -426,6 +1065,227 @@
   });
 </script>
 
+{#snippet trackListRow(song: Song, index: number, isActive: boolean, compact: boolean, onSelect: () => void)}
+  <div
+    role="button"
+    tabindex="0"
+    data-song-id={song.id}
+    use:songContextMenu={song}
+    use:maybePop={{ enabled: !compact, index }}
+    onpointerenter={compact ? undefined : () => player.prefetchStream(song)}
+    onclick={onSelect}
+    onkeydown={(e) => { if (e.key === 'Enter') onSelect(); }}
+    class="flex items-center gap-3.5 px-3 {compact ? 'h-[66px] mb-[6px]' : 'py-2.5 transition-colors virtual-scroll-item'} rounded-xl cursor-pointer group border-none {isActive ? 'bg-accent/15' : compact ? 'active:bg-white/10' : 'hover:bg-white/[0.05]'}"
+    style={compact ? 'contain: layout style paint;' : undefined}
+  >
+    <div class="{compact ? 'w-12 h-12' : 'w-11 h-11'} rounded-lg overflow-hidden bg-neutral-900 flex-shrink-0 relative">
+      <TrackImage src={song.thumb} songId={song.id} alt={song.title} class="w-full h-full object-cover" eager={compact} />
+      {#if !compact}
+        <div class="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+          <svg class="w-4 h-4 fill-white" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+        </div>
+      {/if}
+    </div>
+    <div class="flex-1 min-w-0">
+      <h4 class="{compact ? 'text-sm' : 'text-xs sm:text-sm transition-colors'} font-medium truncate {isActive ? 'text-accent' : compact ? 'text-white' : 'text-white group-hover:text-neutral-200'}">
+        {song.title}
+      </h4>
+      <p class="{compact ? 'text-xs' : 'text-[11px] sm:text-xs'} text-neutral-400 truncate mt-0.5">
+        {song.artist}
+      </p>
+    </div>
+    {#if isActive && player.isPlaying}
+      <PlayingEqualizer isPlaying={player.isPlaying} />
+    {:else}
+      <span class="text-xs text-neutral-500 font-mono flex-shrink-0">
+        {song.duration}
+      </span>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet panelTrackList(mode: RightPanelMode, compact: boolean)}
+  {@const showUserQueue = player.userQueue.length > 0 && ((mode === 'similar' && !hasCollectionContext) || (mode === 'collection' && hasCollectionContext))}
+  {#if showUserQueue}
+    {#each player.userQueue as song, qIdx (`${song?.id || 'q'}_${qIdx}`)}
+      <div
+        role="button"
+        tabindex="0"
+        data-song-id={song.id}
+        use:songContextMenu={song}
+        use:maybePop={{ enabled: !compact, index: qIdx }}
+        onpointerenter={compact ? undefined : () => player.prefetchStream(song)}
+        onclick={() => player.playFromUserQueue(qIdx)}
+        onkeydown={(e) => { if (e.key === 'Enter') player.playFromUserQueue(qIdx); }}
+        class="flex items-center gap-3.5 px-3 {compact ? 'h-[66px] mb-[6px]' : 'py-2.5 transition-colors'} rounded-xl cursor-pointer group border-none {compact ? 'active:bg-white/10' : 'hover:bg-white/[0.05]'}"
+        style={compact ? 'contain: layout style paint;' : undefined}
+      >
+        <div class="{compact ? 'w-12 h-12' : 'w-11 h-11'} rounded-lg overflow-hidden bg-neutral-900 flex-shrink-0 relative">
+          <TrackImage src={song.thumb} songId={song.id} alt={song.title} class="w-full h-full object-cover" eager={compact} />
+          {#if !compact}
+            <div class="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+              <svg class="w-4 h-4 fill-white" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+            </div>
+          {/if}
+        </div>
+        <div class="flex-1 min-w-0">
+          <h4 class="{compact ? 'text-sm' : 'text-xs sm:text-sm transition-colors'} font-medium truncate text-white group-hover:text-neutral-200">
+            {song.title}
+          </h4>
+          <p class="{compact ? 'text-xs' : 'text-[11px] sm:text-xs'} text-neutral-400 truncate mt-0.5">
+            {song.artist}
+          </p>
+        </div>
+        <button
+          type="button"
+          onclick={(e) => {
+            e.stopPropagation();
+            player.removeFromUserQueue(qIdx);
+          }}
+          class="{compact ? 'w-8 h-8 rounded-full text-neutral-500 hover:text-white active:scale-90' : 'w-7 h-7 rounded-lg opacity-0 group-hover:opacity-100 hover:bg-white/10 text-neutral-400 hover:text-white'} flex items-center justify-center transition-all flex-shrink-0 cursor-pointer"
+          title="Remove from queue"
+          aria-label="Remove from queue"
+        >
+          <svg class="{compact ? 'w-4 h-4' : 'w-3.5 h-3.5'}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+    {/each}
+    <div class="{compact ? 'h-4 flex items-center mb-[6px]' : 'my-2'} w-full flex-shrink-0">
+      <div class="w-full border-t border-white/10"></div>
+    </div>
+  {/if}
+
+  {#if mode === 'similar'}
+    {#if isLoadingSimilar && similarSongs.length === 0}
+      <div class="flex flex-col items-center justify-center py-24 gap-3 text-neutral-500">
+        <div class="w-6 h-6 border-2 border-accent border-t-transparent rounded-full animate-spin"></div>
+        <span class="text-xs font-mono tracking-wider">TUNING INTO SIMILAR VIBES...</span>
+      </div>
+    {:else if similarSongs.length > 0}
+      {#if compact}
+        {@const queueOffsetPx = showUserQueue ? player.userQueue.length * COMPACT_ROW_STRIDE + COMPACT_DIVIDER_STRIDE : 0}
+        {@const relTop = Math.max(0, drawerScrollTop.similar - queueOffsetPx)}
+        {@const startIdx = Math.max(0, Math.floor(relTop / COMPACT_ROW_STRIDE) - 5)}
+        {@const endIdx = Math.min(similarSongs.length, startIdx + Math.ceil(drawerViewportH.similar / COMPACT_ROW_STRIDE) + 12)}
+        {@const topSpacerPx = startIdx * COMPACT_ROW_STRIDE}
+        {@const bottomSpacerPx = Math.max(0, (similarSongs.length - endIdx) * COMPACT_ROW_STRIDE)}
+        {#if topSpacerPx > 0}
+          <div style="height: {topSpacerPx}px;" class="w-full flex-shrink-0" aria-hidden="true"></div>
+        {/if}
+        {#each similarSongs.slice(startIdx, endIdx) as song, offset (`${song?.id || 's'}_${startIdx + offset}`)}
+          {@const realIdx = startIdx + offset}
+          {@render trackListRow(song, realIdx, player.currentSong?.id === song.id, true, () => playSimilarSong(song, realIdx))}
+        {/each}
+        {#if bottomSpacerPx > 0}
+          <div style="height: {bottomSpacerPx}px;" class="w-full flex-shrink-0" aria-hidden="true"></div>
+        {/if}
+      {:else}
+        {#each similarSongs as song, i (`${song?.id || 's'}_${i}`)}
+          {@render trackListRow(song, i, player.currentSong?.id === song.id, false, () => playSimilarSong(song, i))}
+        {/each}
+      {/if}
+      {#if isLoadingMoreSimilar}
+        <div class="py-4 flex items-center justify-center w-full">
+          <div class="w-4 h-4 border-2 border-white/20 border-t-accent rounded-full animate-spin"></div>
+        </div>
+      {/if}
+    {:else if !showUserQueue}
+      <div class="py-20 text-center text-xs font-mono text-neutral-500">
+        NO SIMILAR TRACKS FOUND
+      </div>
+    {/if}
+  {:else if collectionSongs.length > 0}
+    {#if compact}
+      {@const queueOffsetPx = showUserQueue ? player.userQueue.length * COMPACT_ROW_STRIDE + COMPACT_DIVIDER_STRIDE : 0}
+      {@const relTop = Math.max(0, drawerScrollTop.collection - queueOffsetPx)}
+      {@const startIdx = Math.max(0, Math.floor(relTop / COMPACT_ROW_STRIDE) - 5)}
+      {@const endIdx = Math.min(collectionSongs.length, startIdx + Math.ceil(drawerViewportH.collection / COMPACT_ROW_STRIDE) + 12)}
+      {@const topSpacerPx = startIdx * COMPACT_ROW_STRIDE}
+      {@const bottomSpacerPx = Math.max(0, (collectionSongs.length - endIdx) * COMPACT_ROW_STRIDE)}
+      {#if topSpacerPx > 0}
+        <div style="height: {topSpacerPx}px;" class="w-full flex-shrink-0" aria-hidden="true"></div>
+      {/if}
+      {#each collectionSongs.slice(startIdx, endIdx) as song, offset (`${song?.id || 'c'}_${startIdx + offset}`)}
+        {@const realIdx = startIdx + offset}
+        {@render trackListRow(song, realIdx, player.currentSong?.id === song.id, true, () => playCollectionSong(song, realIdx))}
+      {/each}
+      {#if bottomSpacerPx > 0}
+        <div style="height: {bottomSpacerPx}px;" class="w-full flex-shrink-0" aria-hidden="true"></div>
+      {/if}
+    {:else}
+      {#each collectionSongs as song, i (`${song?.id || 'c'}_${i}`)}
+        {@render trackListRow(song, i, player.currentSong?.id === song.id, false, () => playCollectionSong(song, i))}
+      {/each}
+    {/if}
+  {:else if !showUserQueue}
+    <div class="py-20 text-center text-xs font-mono text-neutral-500">
+      NO TRACKS IN THIS CONTEXT
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet mobileQueueDrawer(mode: RightPanelMode, title: string, count: number)}
+  {@const shouldMount = drawerMounted[mode]}
+  <div
+    use:drawerRef={mode}
+    class="absolute inset-0 bg-black z-40 flex flex-col invisible pointer-events-none will-change-transform"
+    style="padding-top: env(safe-area-inset-top, 0px); padding-bottom: max(env(safe-area-inset-bottom, 0px), 16px); transform: translate3d(100%, 0, 0); contain: strict; backface-visibility: hidden;"
+  >
+    <div
+      data-drawer-header="true"
+      class="h-12 w-full flex items-center justify-between flex-shrink-0 bg-black pr-4 border-none select-none"
+    >
+      <div class="flex items-center h-full min-w-0">
+        <div class="w-12 h-full flex items-center justify-center flex-shrink-0">
+          <button
+            type="button"
+            onclick={() => (mobileDrawer = null)}
+            class="w-10 h-10 rounded-full flex items-center justify-center text-neutral-400 hover:text-white active:scale-90 transition-[transform,color] cursor-pointer"
+            aria-label="Back to player"
+          >
+            <BackIcon size={24} strokeWidth={2.2} direction="left" />
+          </button>
+        </div>
+        <div class="pl-3 flex items-center min-w-0 flex-shrink-0">
+          <h2 class="text-xl font-bold text-white tracking-tight font-sans select-none leading-none truncate max-w-[200px]">
+            {title}
+          </h2>
+        </div>
+      </div>
+
+      <span class="text-xs font-mono text-neutral-500 pr-1 flex-shrink-0">
+        {count} {count === 1 ? 'track' : 'tracks'}
+      </span>
+    </div>
+
+    {#if mode === 'similar'}
+      <div
+        bind:this={similarScrollEl}
+        onscroll={(e) => handleDrawerScroll('similar', e)}
+        class="flex-1 overflow-y-auto px-3 py-2 no-scrollbar smooth-scroll-container {isDrawerScrollingBlocked ? 'pointer-events-none' : ''}"
+        style="touch-action: pan-y; overscroll-behavior: contain;"
+      >
+        {#if shouldMount}
+          {@render panelTrackList('similar', true)}
+        {/if}
+      </div>
+    {:else}
+      <div
+        bind:this={collectionScrollEl}
+        onscroll={(e) => handleDrawerScroll('collection', e)}
+        class="flex-1 overflow-y-auto px-3 py-2 no-scrollbar smooth-scroll-container {isDrawerScrollingBlocked ? 'pointer-events-none' : ''}"
+        style="touch-action: pan-y; overscroll-behavior: contain;"
+      >
+        {#if shouldMount}
+          {@render panelTrackList('collection', true)}
+        {/if}
+      </div>
+    {/if}
+  </div>
+{/snippet}
+
 {#if player.currentSong}
   <!-- Hidden measuring elements to detect exact title & artist overflow in pixels -->
   <span
@@ -446,12 +1306,25 @@
 
 {#if isMobileView}
   {#if player.currentSong}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
-      class="w-full h-full flex flex-col justify-between items-center select-none font-sans bg-black relative overflow-hidden"
-      style="padding-top: env(safe-area-inset-top, 0px); padding-bottom: max(env(safe-area-inset-bottom, 0px), 16px);"
+      bind:this={mobileRootEl}
+      ontouchstart={handleMobileTouchStart}
+      ontouchmove={handleMobileTouchMove}
+      ontouchend={handleMobileTouchEnd}
+      ontouchcancel={handleMobileTouchEnd}
+      onclickcapture={handleMobileClickCapture}
+      class="w-full h-full flex flex-col justify-between items-center select-none font-sans relative overflow-visible"
+      style="padding-top: env(safe-area-inset-top, 0px); padding-bottom: max(env(safe-area-inset-bottom, 0px), 16px); touch-action: {mobileDrawer === null && !player.showLyrics ? 'none' : 'pan-y'};"
     >
+      <!-- Morphing OLED Pure Black Sheet Surface (Rounded top corners during drag, 0px full screen when settled) -->
+      <div
+        bind:this={sheetSurfaceEl}
+        class="absolute inset-0 bg-black z-0 pointer-events-none overflow-hidden will-change-[opacity,border-radius]"
+      ></div>
+
       <!-- Top Action Row: Top-Left Down Chevron, Top-Center Context, Top-Right Similar Songs Arrow -->
-      <div class="h-12 w-full flex items-center justify-between flex-shrink-0 z-20">
+      <div bind:this={topChromeEl} class="h-12 w-full flex items-center justify-between flex-shrink-0 relative z-20 will-change-[transform,opacity]">
         <!-- Top Left: Down Chevron / Close Arrow in w-12 column matching TopBar Logo -->
         <div class="w-12 h-full flex items-center justify-center flex-shrink-0">
           <button
@@ -476,9 +1349,9 @@
         <div class="w-12 h-full flex items-center justify-center flex-shrink-0">
           <button
             type="button"
-            onclick={() => (showSimilarMobile = true)}
+            onclick={() => openMobileDrawer('similar')}
             class="w-10 h-10 rounded-full flex items-center justify-center text-neutral-400 hover:text-white active:scale-90 transition-[transform,color] duration-150 cursor-pointer"
-            aria-label="Open queue and similar tracks"
+            aria-label="Open similar songs"
           >
             <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
               <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
@@ -487,17 +1360,22 @@
         </div>
       </div>
 
-      <!-- Main Art in the Centre (Tap for Synced Lyrics) -->
-      <div class="flex-1 w-full px-5 flex flex-col items-center justify-center min-h-0 my-auto py-2">
+      <!-- Main Art in the Centre (Tap for Synced Lyrics; Morphs seamlessly from BottomPlayer Vinyl Disc) -->
+      <div class="flex-1 w-full px-5 flex flex-col items-center justify-center min-h-0 my-auto py-2 relative z-20 overflow-visible">
         <div
+          bind:this={heroArtSlotEl}
+          class="relative w-[min(76vw,300px,38dvh)] aspect-square flex-shrink-0 my-1 overflow-visible"
+        >
+        <div
+          bind:this={heroArtTransformEl}
           role="button"
           tabindex="0"
           onclick={handleArtClick}
           onkeydown={(e) => { if (e.key === 'Enter') toggleLyrics(); }}
-          class="relative w-[76vw] max-w-[300px] aspect-square rounded-2xl overflow-hidden bg-[#0c0c0e] flex-shrink-0 cursor-pointer"
+          class="relative w-full h-full rounded-2xl overflow-hidden bg-[#0c0c0e] cursor-pointer will-change-[transform,border-radius]"
         >
           <!-- Album Art Image -->
-          <div class="w-full h-full {player.showLyrics ? 'brightness-[0.35] blur-md scale-105' : 'brightness-100 blur-0 scale-100'} transition-all duration-500 ease-out">
+          <div class="w-full h-full {player.showLyrics ? 'brightness-[0.35] blur-md scale-105 will-change-[filter,transform]' : 'brightness-100 scale-100'} transition-[filter,transform] duration-300 ease-out">
             <TrackImage
               src={player.currentSong.thumb}
               songId={player.currentSong.id}
@@ -508,6 +1386,21 @@
             />
           </div>
 
+          <!-- Morph Vinyl Groove & Spindle Crossfade Overlay (Matches BottomPlayer disc cleanly at p -> 0) -->
+          <div
+            bind:this={heroVinylEl}
+            class="absolute inset-0 rounded-full pointer-events-none opacity-0 z-10 border border-white/20"
+          >
+            <div class="absolute inset-0 rounded-full bg-gradient-to-tr from-white/15 via-transparent to-white/20"></div>
+            <div class="absolute inset-[12%] rounded-full border border-white/10"></div>
+            <div class="absolute inset-[24%] rounded-full border border-white/[0.07]"></div>
+            <div class="absolute inset-0 flex items-center justify-center">
+              <div class="w-1/4 h-1/4 rounded-full bg-black/95 border border-white/40 flex items-center justify-center shadow-lg">
+                <div class="w-[36%] h-[36%] rounded-full bg-neutral-200"></div>
+              </div>
+            </div>
+          </div>
+
           {#if player.isLoading}
             <div class="absolute inset-0 bg-black/70 flex items-center justify-center z-30">
               <div class="w-10 h-10 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
@@ -516,7 +1409,7 @@
 
           <!-- Synchronized Lyrics Overlay -->
           <div
-            class="absolute inset-0 z-20 flex flex-col justify-center items-center transition-opacity duration-400 ease-[cubic-bezier(0.16,1,0.3,1)] {player.showLyrics ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}"
+            class="absolute inset-0 z-20 flex flex-col justify-center items-center transition-[opacity,visibility] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] {player.showLyrics && isVisible ? 'opacity-100 visible pointer-events-auto' : 'opacity-0 invisible pointer-events-none'}"
           >
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <div
@@ -531,7 +1424,7 @@
                 {#each player.parsedLyrics as line, i}
                   <p
                     data-lyric-index={i}
-                    class="w-full px-3 py-1.5 text-center leading-relaxed transition-[color,opacity] duration-300 text-sm font-normal tracking-wide select-none pointer-events-none {player.activeLyricIndex === i ? 'text-white opacity-100 drop-shadow-[0_2px_12px_rgba(255,255,255,0.45)]' : 'text-white/35 opacity-70'}"
+                    class="w-full px-3 py-1.5 text-center leading-relaxed transition-[color,opacity] duration-300 text-sm font-normal tracking-wide select-none pointer-events-none {player.activeLyricIndex === i ? 'text-white opacity-100 [text-shadow:0_2px_12px_rgba(255,255,255,0.45)]' : 'text-white/35 opacity-70'}"
                   >
                     {line.text.trim() || '• • •'}
                   </p>
@@ -553,8 +1446,11 @@
             </div>
           </div>
         </div>
+        </div>
       </div>
 
+      <!-- Bottom Morphing Chrome Group (Title, Progress, Controls, Playlist Row) -->
+      <div bind:this={bottomChromeEl} class="w-full flex flex-col items-center flex-shrink-0 relative z-20 will-change-[transform,opacity]">
       <!-- Below Art: Song Name & Artist on Left, Download Button on Right Edge -->
       <div class="w-full max-w-sm px-4 flex items-center justify-between min-w-0 flex-shrink-0">
         <!-- Title & Artist -->
@@ -564,7 +1460,7 @@
             {#if isTitleOverflowing}
               <div
                 class="flex items-center gap-8 whitespace-nowrap marquee-track"
-                style="animation-duration: {marqueeTitleDuration}s;"
+                style="animation-duration: {marqueeTitleDuration}s; animation-play-state: {isVisible && (mobileDrawer === null || drawerAnimating.similar || drawerAnimating.collection) ? 'running' : 'paused'};"
               >
                 <h2 class="text-xl sm:text-2xl font-bold text-white tracking-tight leading-tight">{cleanTitle}</h2>
                 <h2 class="text-xl sm:text-2xl font-bold text-white tracking-tight leading-tight">{cleanTitle}</h2>
@@ -581,7 +1477,7 @@
             {#if isArtistOverflowing}
               <div
                 class="flex items-center gap-8 whitespace-nowrap marquee-track"
-                style="animation-duration: {marqueeArtistDuration}s;"
+                style="animation-duration: {marqueeArtistDuration}s; animation-play-state: {isVisible && (mobileDrawer === null || drawerAnimating.similar || drawerAnimating.collection) ? 'running' : 'paused'};"
               >
                 <p class="text-sm font-medium text-neutral-400 leading-tight">{cleanArtist}</p>
                 <p class="text-sm font-medium text-neutral-400 leading-tight">{cleanArtist}</p>
@@ -614,7 +1510,7 @@
           wavelength={24}
           thumbRadius={5}
           class="w-full"
-          active={isVisible}
+          active={isVisible && (mobileDrawer === null || drawerAnimating.similar || drawerAnimating.collection)}
         />
 
         <!-- Below Progress Line: Time Stamps -->
@@ -676,8 +1572,10 @@
         </button>
       </div>
 
-      <!-- Bottom Center: Playlist Button -->
-      <div class="w-full max-w-xs mt-3 flex items-center justify-center select-none flex-shrink-0">
+      <!-- Bottom Row: Center Playlist Button & Bottom-Right Collection Songs Arrow -->
+      <div class="w-full h-12 mt-2 flex items-center justify-between select-none flex-shrink-0 z-20">
+        <div class="w-12 h-full flex-shrink-0"></div>
+
         <button
           type="button"
           onclick={() => (showMobilePlaylistMenu = true)}
@@ -688,153 +1586,44 @@
             <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h10" />
           </svg>
         </button>
+
+        <div class="w-12 h-full flex items-center justify-center flex-shrink-0">
+          {#if hasCollectionContext}
+            <button
+              type="button"
+              onclick={() => openMobileDrawer('collection')}
+              class="w-10 h-10 rounded-full flex items-center justify-center text-neutral-400 hover:text-white active:scale-90 transition-[transform,color] duration-150 cursor-pointer"
+              aria-label="Open {collectionTitle}"
+            >
+              <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
+              </svg>
+            </button>
+          {/if}
+        </div>
+      </div>
       </div>
 
-      <!-- Slide-over Similar Songs / Queue Drawer (Sliding in from Right with Pure Black Background) -->
-      <div
-        class="absolute inset-0 bg-black z-40 flex flex-col transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] {showSimilarMobile ? 'translate-x-0 pointer-events-auto' : 'translate-x-full pointer-events-none'}"
-        style="padding-top: env(safe-area-inset-top, 0px); padding-bottom: max(env(safe-area-inset-bottom, 0px), 16px);"
-      >
-        <!-- Header with Back Button (Standardized h-12 height, exact TopBar baseline & horizontal alignment) -->
-        <div class="h-12 w-full flex items-center justify-between flex-shrink-0 bg-black pr-4 border-none select-none">
-          <div class="flex items-center h-full min-w-0">
-            <!-- Back Button in w-12 column aligned precisely with TopBar Logo and Sidebar -->
-            <div class="w-12 h-full flex items-center justify-center flex-shrink-0">
-              <button
-                type="button"
-                onclick={() => (showSimilarMobile = false)}
-                class="w-10 h-10 rounded-full flex items-center justify-center text-neutral-400 hover:text-white active:scale-90 transition-all cursor-pointer"
-                aria-label="Back to player"
-              >
-                <BackIcon size={24} strokeWidth={2.2} direction="left" />
-              </button>
-            </div>
+      <!-- Clipped Horizontal Drawer Layer (Similar Songs & Collection Queue) -->
+      <div class="absolute inset-0 z-40 overflow-hidden pointer-events-none">
+        <!-- Slide-over Similar Songs Drawer (Always available from Top-Right) -->
+        {@render mobileQueueDrawer('similar', 'Similar Songs', similarTotalTracks)}
 
-            <!-- Dynamic Queue Title (pl-3 offset matching TopBar, exact typography) -->
-            <div class="pl-3 flex items-center min-w-0 flex-shrink-0">
-              <h2 class="text-xl font-bold text-white tracking-tight font-sans select-none leading-none truncate max-w-[200px]">
-                {queueTitle}
-              </h2>
-            </div>
-          </div>
-
-          <span class="text-xs font-mono text-neutral-500 pr-1 flex-shrink-0">
-            {totalTracks} {totalTracks === 1 ? 'track' : 'tracks'}
-          </span>
-        </div>
-
-        <!-- Scrollable Songs List -->
-        <div
-          bind:this={similarScrollEl}
-          onscroll={handleSimilarScroll}
-          class="flex-1 overflow-y-auto px-3 py-2 flex flex-col gap-1.5 no-scrollbar"
-        >
-          {#if player.userQueue.length > 0}
-            <!-- User Explicit Queue -->
-            {#each player.userQueue as song, qIdx (song.id ?? qIdx)}
-              <div
-                role="button"
-                tabindex="0"
-                data-song-id={song.id}
-                use:songContextMenu={song}
-                use:popItem={qIdx}
-                onclick={() => player.playFromUserQueue(qIdx)}
-                onkeydown={(e) => { if (e.key === 'Enter') player.playFromUserQueue(qIdx); }}
-                class="flex items-center gap-3.5 px-3 py-2.5 rounded-xl transition-colors cursor-pointer group hover:bg-white/[0.06] active:bg-white/10"
-              >
-                <div class="w-12 h-12 rounded-lg overflow-hidden bg-neutral-900 flex-shrink-0 relative">
-                  <TrackImage src={song.thumb} songId={song.id} alt={song.title} class="w-full h-full object-cover" />
-                </div>
-                <div class="flex-1 min-w-0">
-                  <h4 class="text-sm font-medium truncate text-white">
-                    {song.title}
-                  </h4>
-                  <p class="text-xs text-neutral-400 truncate mt-0.5">
-                    {song.artist}
-                  </p>
-                </div>
-                <!-- Minimal Remove Button -->
-                <button
-                  type="button"
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    player.removeFromUserQueue(qIdx);
-                  }}
-                  class="w-8 h-8 rounded-full flex items-center justify-center text-neutral-500 hover:text-white active:scale-90 transition-all flex-shrink-0 cursor-pointer"
-                  title="Remove from queue"
-                  aria-label="Remove from queue"
-                >
-                  <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                </button>
-              </div>
-            {/each}
-
-            <!-- Minimalistic Line Separator -->
-            <div class="my-2 border-t border-white/10 w-full flex-shrink-0"></div>
-          {/if}
-
-          {#if player.currentContext.type === 'search' && isLoadingSimilar}
-            <div class="flex flex-col items-center justify-center py-24 gap-3 text-neutral-500">
-              <div class="w-6 h-6 border-2 border-accent border-t-transparent rounded-full animate-spin"></div>
-              <span class="text-xs font-mono tracking-wider">TUNING INTO SIMILAR VIBES...</span>
-            </div>
-          {:else if displayedSongs.length > 0}
-            {#each displayedSongs as song, i (song.id ?? i)}
-              {@const isPlayingThis = player.currentSong?.id === song.id}
-              <div
-                role="button"
-                tabindex="0"
-                data-song-id={song.id}
-                use:songContextMenu={song}
-                use:popItem={i}
-                onclick={() => playRightColumnSong(song, i)}
-                onkeydown={(e) => { if (e.key === 'Enter') playRightColumnSong(song, i); }}
-                class="flex items-center gap-3.5 px-3 py-2.5 rounded-xl transition-colors cursor-pointer group {isPlayingThis ? 'bg-accent/15' : 'active:bg-white/10'}"
-              >
-                <div class="w-12 h-12 rounded-lg overflow-hidden bg-neutral-900 flex-shrink-0 relative">
-                  <TrackImage src={song.thumb} songId={song.id} alt={song.title} class="w-full h-full object-cover" />
-                </div>
-                <div class="flex-1 min-w-0">
-                  <h4 class="text-sm font-medium truncate {isPlayingThis ? 'text-accent' : 'text-white'}">
-                    {song.title}
-                  </h4>
-                  <p class="text-xs text-neutral-400 truncate mt-0.5">
-                    {song.artist}
-                  </p>
-                </div>
-                {#if isPlayingThis && player.isPlaying}
-                  <PlayingEqualizer isPlaying={player.isPlaying} />
-                {:else}
-                  <span class="text-xs text-neutral-500 font-mono flex-shrink-0">
-                    {song.duration}
-                  </span>
-                {/if}
-              </div>
-            {/each}
-            {#if player.currentContext.type === 'search' && isLoadingMoreSimilar}
-              <div class="py-4 flex items-center justify-center w-full">
-                <div class="w-4 h-4 border-2 border-white/20 border-t-accent rounded-full animate-spin"></div>
-              </div>
-            {/if}
-          {:else if player.userQueue.length === 0}
-            <div class="py-20 text-center text-xs font-mono text-neutral-500">
-              {player.currentContext.type === 'search' ? 'NO SIMILAR TRACKS FOUND' : 'NO TRACKS IN THIS CONTEXT'}
-            </div>
-          {/if}
-        </div>
+        <!-- Slide-over Playlist / Liked / Saved Drawer (Shown for collection contexts from Bottom-Right) -->
+        {#if hasCollectionContext}
+          {@render mobileQueueDrawer('collection', collectionTitle, collectionTotalTracks)}
+        {/if}
       </div>
 
       <!-- Mobile Playlist Bottom Sheet (Smooth Slide-Up Card with Pure Black Background) -->
       <!-- svelte-ignore a11y_click_events_have_key_events -->
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
-        class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end justify-center transition-opacity duration-300 {showMobilePlaylistMenu ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}"
+        class="fixed inset-0 z-50 bg-black/80 flex items-end justify-center transition-[opacity,visibility] duration-300 {showMobilePlaylistMenu && isVisible ? 'opacity-100 visible pointer-events-auto' : 'opacity-0 invisible pointer-events-none'}"
         onclick={() => { showMobilePlaylistMenu = false; isCreatingPlaylist = false; }}
       >
         <div
-          class="w-full max-w-md bg-black border-t border-white/10 rounded-t-3xl p-5 pb-8 flex flex-col gap-3 max-h-[70vh] shadow-[0_-16px_48px_rgba(0,0,0,0.9)] transform transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] {showMobilePlaylistMenu ? 'translate-y-0' : 'translate-y-full'}"
+          class="w-full max-w-md bg-black border-t border-white/10 rounded-t-3xl p-5 pb-8 flex flex-col gap-3 max-h-[70vh] transform will-change-transform transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] {showMobilePlaylistMenu && isVisible ? 'translate-y-0' : 'translate-y-full'}"
           onclick={(e) => e.stopPropagation()}
         >
           <!-- Minimalist Top Bar: Just the Plus Button to add a new playlist -->
@@ -842,7 +1631,7 @@
             <button
               type="button"
               onclick={() => (isCreatingPlaylist = !isCreatingPlaylist)}
-              class="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 active:scale-90 flex items-center justify-center text-white transition-all cursor-pointer"
+              class="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 active:scale-90 flex items-center justify-center text-white transition-[transform,background-color] cursor-pointer"
               aria-label="Add new playlist"
             >
               <svg class="w-5 h-5 transition-transform duration-200 {isCreatingPlaylist ? 'rotate-45' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
@@ -853,12 +1642,15 @@
 
           {#if isCreatingPlaylist}
             <form
-              onsubmit={(e) => { e.preventDefault(); handleCreatePlaylistMobile(); isCreatingPlaylist = false; }}
+              onsubmit={(e) => { e.preventDefault(); handleCreatePlaylistMobile(); }}
               class="flex items-center gap-2"
             >
               <input
                 type="text"
+                maxlength={MAX_PLAYLIST_NAME_LENGTH}
                 bind:value={newPlaylistInput}
+                oninput={(e) => { newPlaylistInput = playlistStore.sanitizeNameInput((e.currentTarget as HTMLInputElement).value); }}
+                onpaste={(e) => { const el = e.currentTarget as HTMLInputElement; playlistStore.notifyIfOversizedPaste(e, newPlaylistInput.length, (el.selectionEnd ?? 0) - (el.selectionStart ?? 0)); }}
                 placeholder="Playlist name..."
                 class="flex-1 bg-white/[0.07] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-white/40 font-sans"
               />
@@ -906,10 +1698,10 @@
     </div>
   {/if}
 {:else}
-  <!-- Desktop Windows Layout (100% Intact) -->
-  <div class="flex-1 h-full overflow-hidden px-4 sm:px-6 md:px-8 pt-2 pb-24 flex flex-col justify-between items-center select-none w-full font-sans bg-black relative">
+  <!-- Desktop Windows Layout -->
+  <div class="flex-1 h-full overflow-hidden px-4 sm:px-6 md:px-8 pt-2 pb-[88px] flex flex-col justify-between items-center select-none w-full font-sans bg-black relative">
   {#if player.currentSong}
-    <!-- Top Bar Action Row: Now Playing Context Indicator on Left, Pure Arrow Icon on Right -->
+    <!-- Top Bar Action Row: Now Playing Context Indicator on Left, Similar Songs Arrow on Right -->
     <div class="w-full flex items-center justify-between px-2 pt-1 flex-shrink-0 z-30">
       <!-- Now Playing Context Indicator -->
       <div class="flex items-center gap-2 text-xs font-mono text-neutral-400 select-none min-w-0 pr-4">
@@ -934,13 +1726,13 @@
 
       <button
         type="button"
-        onclick={() => (showSimilar = !showSimilar)}
+        onclick={() => toggleDesktopPanel('similar')}
         class="p-2 text-neutral-500 hover:text-white transition-colors cursor-pointer flex-shrink-0"
-        title={showSimilar ? 'Hide list' : 'Show list'}
-        aria-label="Toggle song list"
+        title={desktopPanel === 'similar' ? 'Hide similar songs' : 'Show similar songs'}
+        aria-label="Toggle similar songs"
       >
         <svg
-          class="w-5 h-5 transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] {showSimilar ? 'rotate-180 text-white' : 'text-neutral-500 hover:text-white'}"
+          class="w-5 h-5 transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] {desktopPanel === 'similar' ? 'rotate-180 text-white' : 'text-neutral-500 hover:text-white'}"
           fill="none"
           viewBox="0 0 24 24"
           stroke="currentColor"
@@ -951,11 +1743,11 @@
       </button>
     </div>
 
-    <!-- Main Content Area: Slides Art to Left, Reveals Similar Songs on Right -->
+    <!-- Main Content Area: Slides Art to Left, Reveals Similar Songs or Collection on Right -->
     <div class="flex-1 w-full flex items-center justify-center overflow-hidden py-1 sm:py-2 min-h-0 gap-6 md:gap-10 lg:gap-16">
       <!-- Left Column: Album Art + Lyrics + Info (Smoothly glides left on toggle) -->
       <div
-        class="flex flex-col items-center justify-center transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] gap-3 sm:gap-4 md:gap-5 min-h-0 {showSimilar ? 'max-w-[48%] -translate-x-2' : 'w-full max-w-lg translate-x-0'}"
+        class="flex flex-col items-center justify-center transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] gap-3 sm:gap-4 md:gap-5 min-h-0 {showDesktopPanel ? 'max-w-[48%] -translate-x-2' : 'w-full max-w-lg translate-x-0'}"
       >
         <!-- Album Artwork / ViMusic-style Synced Lyrics (Click to toggle smoothly) -->
         <div
@@ -964,13 +1756,13 @@
           onclick={handleArtClick}
           onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleLyrics(); } }}
           class="relative aspect-square rounded-2xl overflow-hidden bg-[#0c0c0e] shadow-2xl cursor-pointer transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] min-h-[160px]"
-          style={showSimilar
-            ? 'width: min(320px, calc(100vh - 280px), 100%); height: min(320px, calc(100vh - 280px), 100%); max-width: min(100%, 320px); max-height: calc(100vh - 280px);'
-            : 'width: min(420px, calc(100vh - 280px), 100%); height: min(420px, calc(100vh - 280px), 100%); max-width: min(100%, 420px); max-height: calc(100vh - 280px);'}
+          style={showDesktopPanel
+            ? 'width: min(320px, calc(100vh - 300px), 100%); height: min(320px, calc(100vh - 300px), 100%); max-width: min(100%, 320px); max-height: calc(100vh - 300px);'
+            : 'width: min(420px, calc(100vh - 300px), 100%); height: min(420px, calc(100vh - 300px), 100%); max-width: min(100%, 420px); max-height: calc(100vh - 300px);'}
         >
           <!-- Album Art Image (Pure smooth GPU blur & subtle darkening) -->
           <div
-            class="w-full h-full transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-[filter,transform] {player.showLyrics ? 'brightness-[0.38] blur-md scale-[1.04]' : 'brightness-100 blur-0 scale-100'}"
+            class="w-full h-full transition-[filter,transform] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] {player.showLyrics ? 'brightness-[0.38] blur-md scale-[1.04] will-change-[filter,transform]' : 'brightness-100 scale-100'}"
           >
             <TrackImage
               src={player.currentSong.thumb}
@@ -990,7 +1782,7 @@
 
           <!-- Synchronized Lyrics Overlay (Smoothly fades in with NO badges, NO icons, NO headers) -->
           <div
-            class="absolute inset-0 z-20 flex flex-col justify-center items-center transition-opacity duration-400 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-[opacity] {player.showLyrics ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}"
+            class="absolute inset-0 z-20 flex flex-col justify-center items-center transition-[opacity,visibility] duration-400 ease-[cubic-bezier(0.16,1,0.3,1)] {player.showLyrics ? 'opacity-100 visible pointer-events-auto' : 'opacity-0 invisible pointer-events-none'}"
           >
             <!-- Scrollable Lyrics Container with smooth vertical gradient mask -->
             <div
@@ -1003,7 +1795,7 @@
                 {#each player.parsedLyrics as line, i}
                   <p
                     data-lyric-index={i}
-                    class="w-full max-w-sm sm:max-w-md px-3 py-1.5 text-center leading-relaxed transition-[color,opacity] duration-300 text-sm sm:text-base font-normal tracking-wide select-none pointer-events-none {player.activeLyricIndex === i ? 'text-white opacity-100 drop-shadow-[0_2px_12px_rgba(255,255,255,0.45)]' : 'text-white/35 opacity-70'}"
+                    class="w-full max-w-sm sm:max-w-md px-3 py-1.5 text-center leading-relaxed transition-[color,opacity] duration-300 text-sm sm:text-base font-normal tracking-wide select-none pointer-events-none {player.activeLyricIndex === i ? 'text-white opacity-100 [text-shadow:0_2px_12px_rgba(255,255,255,0.45)]' : 'text-white/35 opacity-70'}"
                   >
                     {line.text.trim() || '• • •'}
                   </p>
@@ -1029,9 +1821,9 @@
         <!-- Title, Artist & Like (Directly below art with Highest Refresh Rate Smooth Marquee) -->
         <div
           class="flex items-center justify-between w-full px-2 gap-4 flex-shrink-0"
-          style={showSimilar
-            ? 'max-width: min(320px, calc(100vh - 280px), 100%);'
-            : 'max-width: min(420px, calc(100vh - 280px), 100%);'}
+          style={showDesktopPanel
+            ? 'max-width: min(320px, calc(100vh - 300px), 100%);'
+            : 'max-width: min(420px, calc(100vh - 300px), 100%);'}
         >
           <div class="flex flex-col min-w-0 flex-1 overflow-hidden">
             <div class="flex items-center gap-2 w-full">
@@ -1089,121 +1881,64 @@
         </div>
       </div>
 
-      <!-- Right Column: Queue / Songs List (No headings, no separators, seamless animation) -->
+      <!-- Right Column: Similar Songs or Playlist Collection (Sliding seamlessly from right) -->
       <div
-        class="flex flex-col justify-center h-full transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] overflow-hidden {showSimilar ? 'flex-1 max-w-md lg:max-w-lg opacity-100 translate-x-0' : 'w-0 max-w-0 opacity-0 translate-x-12 pointer-events-none'}"
-        style="max-height: calc(100vh - 230px);"
+        class="flex flex-col justify-center h-full transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] overflow-hidden {showDesktopPanel ? 'flex-1 max-w-md lg:max-w-lg opacity-100 translate-x-0' : 'w-0 max-w-0 opacity-0 translate-x-12 pointer-events-none'}"
+        style="max-height: calc(100vh - 260px);"
       >
-        <div
-          bind:this={similarScrollEl}
-          onscroll={handleSimilarScroll}
-          class="flex-1 overflow-y-auto pr-1 flex flex-col gap-1 select-none border-none no-scrollbar smooth-scroll-container"
-        >
-          {#if player.userQueue.length > 0}
-            <!-- User Explicit Queue -->
-            {#each player.userQueue as song, qIdx (song.id ?? qIdx)}
-              <div
-                role="button"
-                tabindex="0"
-                data-song-id={song.id}
-                use:songContextMenu={song}
-                use:popItem={qIdx}
-                onpointerenter={() => player.prefetchStream(song)}
-                onclick={() => player.playFromUserQueue(qIdx)}
-                onkeydown={(e) => { if (e.key === 'Enter') player.playFromUserQueue(qIdx); }}
-                class="flex items-center gap-3.5 px-3 py-2.5 rounded-xl transition-colors cursor-pointer group border-none hover:bg-white/[0.05]"
-              >
-                <div class="w-11 h-11 rounded-lg overflow-hidden bg-neutral-900 flex-shrink-0 relative">
-                  <TrackImage src={song.thumb} alt={song.title} class="w-full h-full object-cover" />
-                  <div class="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
-                    <svg class="w-4 h-4 fill-white" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
-                  </div>
-                </div>
-                <div class="flex-1 min-w-0">
-                  <h4 class="text-xs sm:text-sm font-medium truncate text-white group-hover:text-neutral-200 transition-colors">
-                    {song.title}
-                  </h4>
-                  <p class="text-[11px] sm:text-xs text-neutral-400 truncate mt-0.5">
-                    {song.artist}
-                  </p>
-                </div>
-                <!-- Remove button on hover -->
-                <button
-                  type="button"
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    player.removeFromUserQueue(qIdx);
-                  }}
-                  class="w-7 h-7 rounded-lg opacity-0 group-hover:opacity-100 hover:bg-white/10 flex items-center justify-center text-neutral-400 hover:text-white transition-all flex-shrink-0 cursor-pointer"
-                  title="Remove from queue"
-                  aria-label="Remove from queue"
-                >
-                  <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                </button>
-              </div>
-            {/each}
-
-            <!-- Minimalistic Line Separator -->
-            <div class="my-2 border-t border-white/10 w-full flex-shrink-0"></div>
-          {/if}
-
-          {#if player.currentContext.type === 'search' && isLoadingSimilar}
-            <div class="flex flex-col items-center justify-center py-24 gap-3 text-neutral-500">
-              <div class="w-6 h-6 border-2 border-accent border-t-transparent rounded-full animate-spin"></div>
-              <span class="text-xs font-mono tracking-wider">TUNING INTO SIMILAR VIBES...</span>
-            </div>
-          {:else if displayedSongs.length > 0}
-            {#each displayedSongs as song, i (song.id ?? i)}
-              {@const isPlayingThis = player.currentSong?.id === song.id}
-              <div
-                role="button"
-                tabindex="0"
-                data-song-id={song.id}
-                use:songContextMenu={song}
-                use:popItem={i}
-                onpointerenter={() => player.prefetchStream(song)}
-                onclick={() => playRightColumnSong(song, i)}
-                onkeydown={(e) => { if (e.key === 'Enter') playRightColumnSong(song, i); }}
-                class="flex items-center gap-3.5 px-3 py-2.5 rounded-xl transition-colors cursor-pointer group border-none virtual-scroll-item {isPlayingThis ? 'bg-accent/15' : 'hover:bg-white/[0.05]'}"
-              >
-                <div class="w-11 h-11 rounded-lg overflow-hidden bg-neutral-900 flex-shrink-0 relative">
-                  <TrackImage src={song.thumb} alt={song.title} class="w-full h-full object-cover" />
-                  <div class="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
-                    <svg class="w-4 h-4 fill-white" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
-                  </div>
-                </div>
-                <div class="flex-1 min-w-0">
-                  <h4 class="text-xs sm:text-sm font-medium truncate transition-colors {isPlayingThis ? 'text-accent' : 'text-white group-hover:text-neutral-200'}">
-                    {song.title}
-                  </h4>
-                  <p class="text-[11px] sm:text-xs text-neutral-400 truncate mt-0.5">
-                    {song.artist}
-                  </p>
-                </div>
-                {#if isPlayingThis && player.isPlaying}
-                  <PlayingEqualizer isPlaying={player.isPlaying} />
-                {:else}
-                  <span class="text-xs text-neutral-500 font-mono flex-shrink-0">
-                    {song.duration}
-                  </span>
-                {/if}
-              </div>
-            {/each}
-
-            {#if player.currentContext.type === 'search' && isLoadingMoreSimilar}
-              <div class="py-4 flex items-center justify-center w-full">
-                <div class="w-4 h-4 border-2 border-white/20 border-t-accent rounded-full animate-spin"></div>
-              </div>
+        <div class="flex items-center justify-between px-3 pb-2.5 flex-shrink-0 select-none">
+          <span class="text-xs font-semibold text-neutral-300 truncate pr-3">
+            {activeDesktopPanel === 'collection' ? collectionTitle : 'Similar Songs'}
+          </span>
+          <span class="text-[11px] font-mono text-neutral-500 flex-shrink-0">
+            {#if activeDesktopPanel === 'collection'}
+              {collectionTotalTracks} {collectionTotalTracks === 1 ? 'track' : 'tracks'}
+            {:else}
+              {similarTotalTracks} {similarTotalTracks === 1 ? 'track' : 'tracks'}
             {/if}
-          {:else if player.userQueue.length === 0}
-            <div class="py-20 text-center text-xs font-mono text-neutral-500">
-              {player.currentContext.type === 'search' ? 'NO SIMILAR TRACKS FOUND' : 'NO TRACKS IN THIS CONTEXT'}
-            </div>
-          {/if}
+          </span>
         </div>
+
+        {#if activeDesktopPanel === 'similar'}
+          <div
+            bind:this={similarScrollEl}
+            onscroll={handleSimilarScroll}
+            class="flex-1 overflow-y-auto pr-1 flex flex-col gap-1 select-none border-none no-scrollbar smooth-scroll-container"
+          >
+            {@render panelTrackList('similar', false)}
+          </div>
+        {:else}
+          <div
+            bind:this={collectionScrollEl}
+            class="flex-1 overflow-y-auto pr-1 flex flex-col gap-1 select-none border-none no-scrollbar smooth-scroll-container"
+          >
+            {@render panelTrackList('collection', false)}
+          </div>
+        {/if}
       </div>
+    </div>
+
+    <!-- Bottom Bar Action Row: Collection / Playlist Songs Arrow on Bottom-Right -->
+    <div class="w-full h-9 flex items-center justify-end px-2 flex-shrink-0 z-30">
+      {#if hasCollectionContext}
+        <button
+          type="button"
+          onclick={() => toggleDesktopPanel('collection')}
+          class="p-2 text-neutral-500 hover:text-white transition-colors cursor-pointer flex-shrink-0"
+          title={desktopPanel === 'collection' ? `Hide ${collectionTitle}` : `Show ${collectionTitle}`}
+          aria-label="Toggle {collectionTitle}"
+        >
+          <svg
+            class="w-5 h-5 transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] {desktopPanel === 'collection' ? 'rotate-180 text-white' : 'text-neutral-500 hover:text-white'}"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            stroke-width="2"
+          >
+            <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
+          </svg>
+        </button>
+      {/if}
     </div>
   {:else}
     <div class="my-auto flex flex-col items-center justify-center text-center gap-2">

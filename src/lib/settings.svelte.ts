@@ -19,6 +19,7 @@ class SettingsState {
   autoSave = $state<boolean>(true);
   showSettings = $state<boolean>(false);
   accentTheme = $state<AccentTheme>('white');
+  experimentalUi = $state<boolean>(false);
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -33,7 +34,35 @@ class SettingsState {
           this.accentTheme = storedTheme;
         }
         this.applyTheme(this.accentTheme);
+
+        const storedExp = localStorage.getItem('vibes_experimental_ui');
+        if (storedExp !== null) {
+          this.experimentalUi = storedExp === 'true';
+        }
+        this.applyExperimentalUi(this.experimentalUi);
       } catch (_) {}
+    }
+  }
+
+  setExperimentalUi(val: boolean) {
+    this.experimentalUi = val;
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('vibes_experimental_ui', String(this.experimentalUi));
+      this.applyExperimentalUi(this.experimentalUi);
+    }
+  }
+
+  toggleExperimentalUi() {
+    this.setExperimentalUi(!this.experimentalUi);
+  }
+
+  private applyExperimentalUi(val: boolean) {
+    if (typeof document !== 'undefined') {
+      if (val) {
+        document.documentElement.setAttribute('data-experimental-ui', 'true');
+      } else {
+        document.documentElement.removeAttribute('data-experimental-ui');
+      }
     }
   }
 

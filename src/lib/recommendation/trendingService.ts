@@ -9,7 +9,7 @@ interface CacheEntry {
   timestamp: number;
 }
 
-const CACHE_TTL_MS = 6 * 60 * 1000; // 6 minutes cache per mood & region
+const CACHE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours cache per mood & region
 
 const MOOD_QUERY_STREAMS: Record<string, string[]> = {
   all: [

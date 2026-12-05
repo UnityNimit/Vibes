@@ -1,4 +1,5 @@
 export type BackResult = 'handled' | 'exit';
+export type ToastTone = 'neutral' | 'accent' | 'error';
 
 export interface BackHandler {
   id: string;
@@ -14,9 +15,11 @@ class NavigationStore {
   currentTab = $state<string>('search');
   previousTab = $state<string>('search');
 
-  // Accidental Exit Guard Toast State (Mobile root screen)
+  // Minimal Global Toast State
   showToast = $state<boolean>(false);
   toastMessage = $state<string>('');
+  toastTone = $state<ToastTone>('neutral');
+  homeTrigger = $state<number>(0);
   private lastBackPressTime = 0;
   private toastTimeout: ReturnType<typeof setTimeout> | null = null;
 
@@ -57,10 +60,13 @@ class NavigationStore {
   }
 
   /**
-   * Display a minimalistic bottom toast notification across the app.
+   * Display a minimalistic toast notification across the app.
    */
-  showToastNotification(msg: string, durationMs = 2000) {
-    this.toastMessage = msg;
+  showToastNotification(msg: string, durationMs = 1500, tone: ToastTone = 'neutral') {
+    const clean = msg.trim();
+    if (!clean) return;
+    this.toastMessage = clean;
+    this.toastTone = tone;
     this.showToast = true;
     if (this.toastTimeout) clearTimeout(this.toastTimeout);
     this.toastTimeout = setTimeout(() => {
@@ -86,6 +92,36 @@ class NavigationStore {
     }
 
     this.currentTab = tab;
+  }
+
+  /**
+   * Collapses legacy 'liked' and 'saved' tabs into 'playlists' when mobile
+   * Experimental UI embeds both inside PlaylistsView.
+   */
+  normalizeTabsForExperimentalUi() {
+    const collapsed: string[] = [];
+    for (const entry of this.tabHistory) {
+      const mapped = entry === 'liked' || entry === 'saved' ? 'playlists' : entry;
+      if (collapsed[collapsed.length - 1] !== mapped) {
+        collapsed.push(mapped);
+      }
+    }
+    this.tabHistory = collapsed.length > 0 ? collapsed : ['search'];
+
+    if (this.previousTab === 'liked' || this.previousTab === 'saved') {
+      this.previousTab = 'playlists';
+    }
+    if (this.currentTab === 'liked' || this.currentTab === 'saved') {
+      this.currentTab = 'playlists';
+    }
+  }
+
+  /**
+   * Navigate directly to the Home tab and notify views to reset to top.
+   */
+  goHome() {
+    this.homeTrigger++;
+    this.recordTab('search');
   }
 
   /**
@@ -158,12 +194,7 @@ class NavigationStore {
       return 'exit';
     } else {
       this.lastBackPressTime = now;
-      this.toastMessage = 'Press back again to exit';
-      this.showToast = true;
-      if (this.toastTimeout) clearTimeout(this.toastTimeout);
-      this.toastTimeout = setTimeout(() => {
-        this.showToast = false;
-      }, 2000);
+      this.showToastNotification('Press back again to exit', 2000, 'neutral');
       return 'handled';
     }
   }

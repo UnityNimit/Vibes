@@ -5,14 +5,23 @@
   import { playlistStore } from '../playlistStore.svelte';
   import { player } from '../player.svelte';
   import { savedStore } from '../savedStore.svelte';
-  import { formatSongSize } from '../utils';
+  import { likedStore } from '../likedStore.svelte';
+  import { settings } from '../settings.svelte';
+  import { formatSongSize, formatToastLabel, MAX_PLAYLIST_NAME_LENGTH } from '../utils';
   import { navigationStore } from '../navigationStore.svelte';
   import { songContextMenu } from '../songContextMenuStore.svelte';
   import { popItem } from '../popAction';
   import TrackImage from './TrackImage.svelte';
   import PlayingEqualizer from './PlayingEqualizer.svelte';
   import BackIcon from './BackIcon.svelte';
+  import HeartIcon from './HeartIcon.svelte';
   import type { Playlist, Song } from '../types';
+
+  interface Props {
+    isVisible?: boolean;
+  }
+
+  let { isVisible = true }: Props = $props();
 
   let isCreating = $state<boolean>(false);
   let newName = $state<string>('');
@@ -46,15 +55,82 @@
     isMobileView = isMobile();
   });
 
-  let selectedPlaylist = $derived<Playlist | null>(
-    playlistStore.playlists.find((p) => p.id === playlistStore.selectedPlaylistId) ?? null
+  let showBuiltInPlaylists = $derived(settings.experimentalUi);
+
+  $effect(() => {
+    if (!showBuiltInPlaylists && playlistStore.selectedSystemId !== null) {
+      playlistStore.selectedSystemId = null;
+      filterQuery = '';
+    }
+  });
+
+  let savedSongsList = $derived<Song[]>(
+    savedStore.items.map((i) => ({
+      id: i.id,
+      title: i.title,
+      artist: i.artist,
+      album: i.album,
+      duration: i.duration,
+      thumb: i.thumb,
+    }))
   );
 
+  let savedTotalMb = $derived(
+    (
+      savedStore.items.reduce((sum, item) => sum + (item.file_size_bytes || 0), 0) /
+      (1024 * 1024)
+    ).toFixed(1)
+  );
+
+  let selectedSystem = $derived<'liked' | 'saved' | null>(
+    showBuiltInPlaylists ? playlistStore.selectedSystemId : null
+  );
+
+  let selectedPlaylist = $derived<Playlist | null>(
+    selectedSystem
+      ? null
+      : (playlistStore.playlists.find((p) => p.id === playlistStore.selectedPlaylistId) ?? null)
+  );
+
+  let activeDetail = $derived.by(() => {
+    if (selectedSystem === 'liked') {
+      return {
+        kind: 'liked' as const,
+        title: 'Liked Songs',
+        playbackType: 'liked' as const,
+        playbackTitle: 'Liked Songs',
+        playlistId: undefined,
+        songs: likedStore.songs,
+      };
+    }
+    if (selectedSystem === 'saved') {
+      return {
+        kind: 'saved' as const,
+        title: 'Downloads',
+        playbackType: 'saved' as const,
+        playbackTitle: 'Saved Tracks',
+        playlistId: undefined,
+        songs: savedSongsList,
+      };
+    }
+    if (selectedPlaylist) {
+      return {
+        kind: 'playlist' as const,
+        title: selectedPlaylist.name,
+        playbackType: 'playlist' as const,
+        playbackTitle: selectedPlaylist.name,
+        playlistId: selectedPlaylist.id,
+        songs: selectedPlaylist.songs,
+      };
+    }
+    return null;
+  });
+
   let filteredSongs = $derived.by<Song[]>(() => {
-    if (!selectedPlaylist) return [];
+    if (!activeDetail) return [];
     const q = filterQuery.trim().toLowerCase();
-    if (!q) return selectedPlaylist.songs;
-    return selectedPlaylist.songs.filter(
+    if (!q) return activeDetail.songs;
+    return activeDetail.songs.filter(
       (s) =>
         s.title.toLowerCase().includes(q) ||
         s.artist.toLowerCase().includes(q) ||
@@ -63,19 +139,19 @@
   });
 
   let cachedSongsCount = $derived(
-    selectedPlaylist
-      ? selectedPlaylist.songs.filter((s) => savedStore.isSaved(s.id)).length
+    activeDetail
+      ? activeDetail.songs.filter((s) => savedStore.isSaved(s.id)).length
       : 0
   );
 
   let isAllCached = $derived(
-    selectedPlaylist &&
-      selectedPlaylist.songs.length > 0 &&
-      cachedSongsCount === selectedPlaylist.songs.length
+    activeDetail &&
+      activeDetail.songs.length > 0 &&
+      cachedSongsCount === activeDetail.songs.length
   );
 
   $effect(() => {
-    if (showImportModal) {
+    if (isVisible && showImportModal) {
       return navigationStore.register('pl_import_modal', 70, () => {
         if (!isImporting) {
           showImportModal = false;
@@ -87,7 +163,7 @@
   });
 
   $effect(() => {
-    if (isContextOpen) {
+    if (isVisible && isContextOpen) {
       return navigationStore.register('pl_card_context', 55, () => {
         isContextOpen = false;
         contextPlaylist = null;
@@ -97,7 +173,7 @@
   });
 
   $effect(() => {
-    if (isCreating) {
+    if (isVisible && isCreating) {
       return navigationStore.register('pl_creating', 60, () => {
         isCreating = false;
         return true;
@@ -106,7 +182,7 @@
   });
 
   $effect(() => {
-    if (isRenaming) {
+    if (isVisible && isRenaming) {
       return navigationStore.register('pl_renaming', 60, () => {
         isRenaming = false;
         return true;
@@ -115,15 +191,30 @@
   });
 
   $effect(() => {
-    if (selectedPlaylist) {
+    if (isVisible && activeDetail) {
       return navigationStore.register('pl_detail', 20, () => {
-        playlistStore.selectedPlaylistId = null;
+        playlistStore.clearSelection();
         isRenaming = false;
         filterQuery = '';
         return true;
       });
     }
   });
+
+  function closeDetailView() {
+    playlistStore.clearSelection();
+    isRenaming = false;
+    filterQuery = '';
+  }
+
+  function openSystemPlaylist(kind: 'liked' | 'saved') {
+    isRenaming = false;
+    filterQuery = '';
+    if (kind === 'saved') {
+      void savedStore.refresh();
+    }
+    playlistStore.selectSystem(kind);
+  }
 
   function startCreate() {
     isCreating = true;
@@ -134,17 +225,11 @@
   }
 
   async function submitCreate() {
-    const trimmed = newName.trim();
-    if (!trimmed) {
-      isCreating = false;
-      return;
-    }
-    const pl = await playlistStore.create(trimmed);
+    const clean = await playlistStore.create(newName);
+    if (!clean) return;
     isCreating = false;
     newName = '';
-    if (pl) {
-      playlistStore.selectedPlaylistId = pl.id;
-    }
+    playlistStore.selectPlaylist(clean.id);
   }
 
   function openImportModal() {
@@ -167,7 +252,7 @@
       if (pl) {
         showImportModal = false;
         importUrl = '';
-        playlistStore.selectedPlaylistId = pl.id;
+        playlistStore.selectPlaylist(pl.id);
       }
     } catch (e: any) {
       importError = typeof e === 'string' ? e : e?.message || 'Failed to import playlist. Please check the URL and try again.';
@@ -186,10 +271,18 @@
     });
   }
 
-  async function submitRename() {
+  async function submitRename(fromBlur = false) {
     if (!selectedPlaylist) return;
-    const trimmed = renameValue.trim();
-    if (trimmed && trimmed !== selectedPlaylist.name) {
+    const trimmed = renameValue.trim().replace(/\s+/g, ' ');
+    if (!trimmed) {
+      if (fromBlur) {
+        isRenaming = false;
+      } else {
+        navigationStore.showToastNotification('Enter a name', 1500, 'error');
+      }
+      return;
+    }
+    if (trimmed !== selectedPlaylist.name) {
       await playlistStore.rename(selectedPlaylist.id, trimmed);
     }
     isRenaming = false;
@@ -209,6 +302,7 @@
       { type: 'playlist', title: pl.name, playlistId: pl.id, songs: pl.songs },
       startIndex
     );
+    navigationStore.showToastNotification(`Playing "${formatToastLabel(pl.name)}"`, 1300, 'accent');
   }
 
   function shufflePlaylist(pl: Playlist) {
@@ -219,14 +313,15 @@
       { type: 'playlist', title: pl.name, playlistId: pl.id, songs: shuffled },
       0
     );
+    navigationStore.showToastNotification(`Shuffled "${formatToastLabel(pl.name)}"`, 1300, 'accent');
   }
 
   async function cacheAllPlaylistSongs(targetPl?: Playlist) {
-    const pl = targetPl || selectedPlaylist;
-    if (!pl || pl.songs.length === 0 || isCachingAll) return;
-    const uncachedSongs = pl.songs.filter((s) => !savedStore.isSaved(s.id));
+    const songs = targetPl ? targetPl.songs : activeDetail?.songs ?? [];
+    if (songs.length === 0 || isCachingAll) return;
+    const uncachedSongs = songs.filter((s) => !savedStore.isSaved(s.id));
     if (uncachedSongs.length === 0) {
-      navigationStore.showToastNotification('All tracks are already downloaded');
+      navigationStore.showToastNotification('Already saved', 1400, 'neutral');
       return;
     }
 
@@ -247,9 +342,68 @@
 
     isCachingAll = false;
     navigationStore.showToastNotification(
-      `Downloaded ${successCount} ${successCount === 1 ? 'track' : 'tracks'} for offline playback`
+      successCount > 0 ? `Saved ${successCount} ${successCount === 1 ? 'track' : 'tracks'}` : 'Download failed',
+      1800,
+      successCount > 0 ? 'accent' : 'error'
     );
     await savedStore.refresh();
+  }
+
+  function playActiveCollection(startIndex = 0) {
+    if (!activeDetail || activeDetail.songs.length === 0) return;
+    const idx = Math.max(0, Math.min(startIndex, activeDetail.songs.length - 1));
+    player.play(
+      activeDetail.songs[idx],
+      {
+        type: activeDetail.playbackType,
+        title: activeDetail.playbackTitle,
+        playlistId: activeDetail.playlistId,
+        songs: activeDetail.songs,
+      },
+      idx
+    );
+  }
+
+  function shuffleActiveCollection() {
+    if (!activeDetail || activeDetail.songs.length === 0) return;
+    const shuffled = [...activeDetail.songs].sort(() => Math.random() - 0.5);
+    player.play(
+      shuffled[0],
+      {
+        type: activeDetail.playbackType,
+        title: activeDetail.playbackTitle,
+        playlistId: activeDetail.playlistId,
+        songs: shuffled,
+      },
+      0
+    );
+    navigationStore.showToastNotification(`Shuffled "${formatToastLabel(activeDetail.title)}"`, 1300, 'accent');
+  }
+
+  async function removeDetailSong(song: Song, e: MouseEvent) {
+    e.stopPropagation();
+    if (!activeDetail) return;
+    if (activeDetail.kind === 'playlist' && activeDetail.playlistId) {
+      await playlistStore.removeSong(activeDetail.playlistId, song.id);
+    } else if (activeDetail.kind === 'liked') {
+      try {
+        await likedStore.toggleLike(song);
+        if (player.currentSong?.id === song.id) {
+          player.isLiked = false;
+        }
+      } catch (err) {
+        console.error(err);
+      }
+    } else if (activeDetail.kind === 'saved') {
+      try {
+        await invoke('delete_cache', { id: song.id });
+        await savedStore.refresh();
+        navigationStore.showToastNotification('Removed download', 1300, 'neutral');
+      } catch (err) {
+        console.error(err);
+        navigationStore.showToastNotification('Remove failed', 1500, 'error');
+      }
+    }
   }
 
   function handleCardContextMenu(e: MouseEvent, pl: Playlist) {
@@ -301,40 +455,56 @@
 </script>
 
 <div class="flex-1 h-full overflow-y-auto px-3 sm:px-6 pt-2 sm:pt-3 pb-28 flex flex-col gap-5 select-none font-sans bg-black w-full smooth-scroll-container">
-  {#if selectedPlaylist}
-    <!-- Detail View: Single Playlist -->
+  {#if activeDetail}
+    <!-- Detail View: Liked Songs / Downloads / Custom Playlist -->
     <div class="flex flex-col gap-6 w-full">
       <!-- Back Navigation Bar -->
       <div class="flex items-center justify-between min-h-10 w-full">
         <button
-          onclick={() => { playlistStore.selectedPlaylistId = null; isRenaming = false; filterQuery = ''; }}
+          onclick={closeDetailView}
           class="flex items-center gap-2 text-xs text-neutral-400 hover:text-white transition-colors cursor-pointer"
         >
           <BackIcon size={16} strokeWidth={2.2} direction="left" />
           <span class="font-mono text-neutral-400">PLAYLISTS</span>
         </button>
 
-        <button
-          onclick={deleteCurrentPlaylist}
-          class="text-xs text-neutral-500 hover:text-red-400 transition-colors cursor-pointer font-mono"
-          title="Delete playlist"
-        >
-          DELETE PLAYLIST
-        </button>
+        {#if activeDetail.kind === 'playlist'}
+          <button
+            onclick={deleteCurrentPlaylist}
+            class="text-xs text-neutral-500 hover:text-red-400 transition-colors cursor-pointer font-mono"
+            title="Delete playlist"
+          >
+            DELETE PLAYLIST
+          </button>
+        {/if}
       </div>
 
       <!-- Playlist Header / Banner -->
       <div class="flex flex-col sm:flex-row items-start sm:items-end gap-5">
-        <!-- Cover Art or Mosaic -->
+        <!-- Cover Art or Smart System Cover -->
         <div class="w-36 h-36 sm:w-44 sm:h-44 rounded-2xl bg-neutral-900 overflow-hidden flex-shrink-0 shadow-2xl relative border border-white/5">
-          {#if selectedPlaylist.songs.length >= 4}
+          {#if activeDetail.kind === 'liked'}
+            <div class="w-full h-full bg-gradient-to-br from-neutral-900 via-[#151019] to-black flex items-center justify-center relative">
+              <div class="absolute inset-0 bg-[radial-gradient(circle_at_center,var(--accent-muted),transparent_70%)] opacity-70"></div>
+              <div class="text-accent relative z-10">
+                <HeartIcon isLiked={true} size={46} strokeWidth={1.8} />
+              </div>
+            </div>
+          {:else if activeDetail.kind === 'saved'}
+            <div class="w-full h-full bg-gradient-to-br from-neutral-900 via-[#101518] to-black flex items-center justify-center relative">
+              <div class="absolute inset-0 bg-[radial-gradient(circle_at_center,var(--accent-subtle),transparent_70%)]"></div>
+              <svg class="w-12 h-12 text-accent relative z-10" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4" />
+              </svg>
+            </div>
+          {:else if activeDetail.songs.length >= 4}
             <div class="grid grid-cols-2 grid-rows-2 w-full h-full">
-              {#each selectedPlaylist.songs.slice(0, 4) as s}
-                <TrackImage src={s.thumb} alt={s.title} class="w-full h-full object-cover" />
+              {#each activeDetail.songs.slice(0, 4) as s}
+                <TrackImage src={s.thumb} songId={s.id} alt={s.title} class="w-full h-full object-cover" />
               {/each}
             </div>
-          {:else if selectedPlaylist.songs.length > 0}
-            <TrackImage src={selectedPlaylist.songs[0].thumb} alt={selectedPlaylist.songs[0].title} class="w-full h-full object-cover" />
+          {:else if activeDetail.songs.length > 0}
+            <TrackImage src={activeDetail.songs[0].thumb} songId={activeDetail.songs[0].id} alt={activeDetail.songs[0].title} class="w-full h-full object-cover" />
           {:else}
             <div class="w-full h-full flex items-center justify-center text-neutral-700">
               <svg class="w-12 h-12" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
@@ -347,41 +517,50 @@
         <!-- Meta & Actions -->
         <div class="flex-1 min-w-0 flex flex-col justify-end gap-3">
           <div>
-            {#if isRenaming}
-              <form onsubmit={(e) => { e.preventDefault(); submitRename(); }} class="flex items-center gap-2">
+            {#if activeDetail.kind === 'playlist' && isRenaming}
+              <form onsubmit={(e) => { e.preventDefault(); submitRename(false); }} class="flex items-center gap-2">
                 <input
                   bind:this={renameInputEl}
                   bind:value={renameValue}
-                  onblur={submitRename}
+                  maxlength={MAX_PLAYLIST_NAME_LENGTH}
+                  oninput={(e) => { renameValue = playlistStore.sanitizeNameInput((e.currentTarget as HTMLInputElement).value); }}
+                  onpaste={(e) => { const el = e.currentTarget as HTMLInputElement; playlistStore.notifyIfOversizedPaste(e, renameValue.length, (el.selectionEnd ?? 0) - (el.selectionStart ?? 0)); }}
+                  onblur={() => submitRename(true)}
                   onkeydown={(e) => { if (e.key === 'Escape') isRenaming = false; }}
                   class="bg-white/10 border border-white/20 rounded-lg px-3 py-1 text-xl sm:text-2xl font-medium text-white focus:outline-none focus:border-accent max-w-md w-full"
                 />
               </form>
-            {:else}
+            {:else if activeDetail.kind === 'playlist'}
               <button
                 onclick={startRename}
                 class="text-left group cursor-pointer"
                 title="Click to rename"
               >
                 <h1 class="text-xl sm:text-2xl md:text-3xl font-medium text-white group-hover:text-neutral-200 truncate">
-                  {selectedPlaylist.name}
+                  {activeDetail.title}
                 </h1>
               </button>
+            {:else}
+              <h1 class="text-xl sm:text-2xl md:text-3xl font-medium text-white truncate">
+                {activeDetail.title}
+              </h1>
             {/if}
 
             <p class="text-xs text-neutral-500 font-mono mt-1">
-              {selectedPlaylist.songs.length} {selectedPlaylist.songs.length === 1 ? 'track' : 'tracks'}
-              {#if selectedPlaylist.songs.length > 0}
-                • {computeTotalDuration(selectedPlaylist.songs)}
+              {activeDetail.songs.length} {activeDetail.songs.length === 1 ? 'track' : 'tracks'}
+              {#if activeDetail.kind === 'saved'}
+                • {savedTotalMb} MB
+              {:else if activeDetail.songs.length > 0}
+                • {computeTotalDuration(activeDetail.songs)}
               {/if}
             </p>
           </div>
 
           <!-- Play / Shuffle / Cache All Controls -->
-          {#if selectedPlaylist.songs.length > 0}
+          {#if activeDetail.songs.length > 0}
             <div class="flex items-center gap-3 flex-wrap">
               <button
-                onclick={() => selectedPlaylist && playPlaylist(selectedPlaylist, 0)}
+                onclick={() => playActiveCollection(0)}
                 class="px-5 py-2 rounded-full bg-accent text-accent-contrast text-xs font-medium flex items-center gap-2 cursor-pointer hover:opacity-90 active:scale-95 transition-all shadow-md"
               >
                 <svg class="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
@@ -391,7 +570,7 @@
               </button>
 
               <button
-                onclick={() => selectedPlaylist && shufflePlaylist(selectedPlaylist)}
+                onclick={shuffleActiveCollection}
                 class="p-2 rounded-full text-neutral-400 hover:text-white transition-colors cursor-pointer hover:bg-white/[0.06] active:scale-95"
                 title="Shuffle playlist"
                 aria-label="Shuffle playlist"
@@ -405,35 +584,37 @@
                 </svg>
               </button>
 
-              <!-- 1-Click "Cache All / Download All" Offline Button -->
-              {#if isAllCached}
-                <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-accent/10 border border-accent/25 text-accent text-xs font-mono select-none" title="All tracks are downloaded offline">
-                  <svg class="w-3.5 h-3.5 stroke-current fill-none" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M20 6 9 17l-5-5"/>
-                  </svg>
-                  <span>Cached</span>
-                </div>
-              {:else if isCachingAll}
-                <div class="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.08] border border-white/15 text-white text-xs font-mono select-none animate-pulse">
-                  <svg class="w-3.5 h-3.5 animate-spin" viewBox="0 0 24 24" fill="none">
-                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
-                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
-                  </svg>
-                  <span>Downloading ({cachingProgress.current}/{cachingProgress.total})</span>
-                </div>
-              {:else}
-                <button
-                  onclick={() => cacheAllPlaylistSongs()}
-                  class="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] active:scale-95 text-xs text-neutral-300 hover:text-white transition-all cursor-pointer font-sans"
-                  title="Download all tracks for offline playback"
-                >
-                  <svg class="w-3.5 h-3.5 stroke-current fill-none" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                    <polyline points="7 10 12 15 17 10"/>
-                    <line x1="12" y1="15" x2="12" y2="3"/>
-                  </svg>
-                  <span>Download All</span>
-                </button>
+              {#if activeDetail.kind !== 'saved'}
+                <!-- 1-Click "Cache All / Download All" Offline Button -->
+                {#if isAllCached}
+                  <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-accent/10 border border-accent/25 text-accent text-xs font-mono select-none" title="All tracks are downloaded offline">
+                    <svg class="w-3.5 h-3.5 stroke-current fill-none" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M20 6 9 17l-5-5"/>
+                    </svg>
+                    <span>Cached</span>
+                  </div>
+                {:else if isCachingAll}
+                  <div class="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.08] border border-white/15 text-white text-xs font-mono select-none animate-pulse">
+                    <svg class="w-3.5 h-3.5 animate-spin" viewBox="0 0 24 24" fill="none">
+                      <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+                      <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+                    </svg>
+                    <span>Downloading ({cachingProgress.current}/{cachingProgress.total})</span>
+                  </div>
+                {:else}
+                  <button
+                    onclick={() => cacheAllPlaylistSongs()}
+                    class="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] active:scale-95 text-xs text-neutral-300 hover:text-white transition-all cursor-pointer font-sans"
+                    title="Download all tracks for offline playback"
+                  >
+                    <svg class="w-3.5 h-3.5 stroke-current fill-none" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                      <polyline points="7 10 12 15 17 10"/>
+                      <line x1="12" y1="15" x2="12" y2="3"/>
+                    </svg>
+                    <span>Download All</span>
+                  </button>
+                {/if}
               {/if}
             </div>
           {/if}
@@ -441,7 +622,7 @@
       </div>
 
       <!-- In-Playlist Real-Time Search Filter Bar -->
-      {#if selectedPlaylist.songs.length > 3}
+      {#if activeDetail.songs.length > 3}
         <div class="relative w-full max-w-sm mt-1">
           <svg class="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-500 stroke-current fill-none pointer-events-none" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="11" cy="11" r="8"></circle>
@@ -464,7 +645,7 @@
         </div>
       {/if}
 
-      <!-- Songs Table (Matching Liked & Saved views) -->
+      <!-- Songs Table -->
       {#if filteredSongs.length > 0}
         <div class="flex flex-col gap-1 w-full mt-1">
           {#if !isMobileView}
@@ -480,7 +661,7 @@
           {/if}
 
           <!-- Result Rows -->
-          {#each filteredSongs as song, i (song.id ?? i)}
+          {#each filteredSongs as song, i (`${song?.id || 's'}_${i}`)}
             {#if isMobileView}
               <!-- Android Mobile Track Row: Pure Track (Art + Title/Artist) + Time + Remove Action -->
               <div
@@ -488,14 +669,14 @@
                 tabindex="0"
                 use:songContextMenu={song}
                 use:popItem={i}
-                onclick={() => selectedPlaylist && playPlaylist(selectedPlaylist, selectedPlaylist.songs.findIndex(s => s.id === song.id))}
-                onkeydown={(e) => { if (e.key === 'Enter' && selectedPlaylist) playPlaylist(selectedPlaylist, selectedPlaylist.songs.findIndex(s => s.id === song.id)); }}
+                onclick={() => { const idx = filterQuery.trim() ? activeDetail.songs.findIndex(s => s.id === song.id) : i; playActiveCollection(idx >= 0 ? idx : i); }}
+                onkeydown={(e) => { if (e.key === 'Enter') { const idx = filterQuery.trim() ? activeDetail.songs.findIndex(s => s.id === song.id) : i; playActiveCollection(idx >= 0 ? idx : i); } }}
                 class="flex items-center justify-between gap-3 px-2.5 py-2.5 rounded-xl transition-colors cursor-pointer w-full group active:bg-white/[0.08] {player.currentSong?.id === song.id ? 'bg-accent/15' : ''}"
               >
                 <!-- Track: Thumbnail + Title & Artist -->
                 <div class="flex items-center gap-3 min-w-0 flex-1">
                   <div class="w-12 h-12 rounded-lg overflow-hidden bg-neutral-900 flex-shrink-0 relative">
-                    <TrackImage src={song.thumb} alt={song.title} class="w-full h-full object-cover" />
+                    <TrackImage src={song.thumb} songId={song.id} alt={song.title} class="w-full h-full object-cover" />
                   </div>
                   <div class="flex flex-col min-w-0 flex-1">
                     <p class="text-sm font-medium truncate {player.currentSong?.id === song.id ? 'text-accent' : 'text-white'}" title={song.title}>
@@ -517,13 +698,10 @@
                     </span>
                   {/if}
                   <button
-                    onclick={(e) => {
-                      e.stopPropagation();
-                      if (selectedPlaylist) playlistStore.removeSong(selectedPlaylist.id, song.id);
-                    }}
+                    onclick={(e) => removeDetailSong(song, e)}
                     class="p-2 text-neutral-500 active:text-white transition-colors cursor-pointer"
-                    title="Remove from playlist"
-                    aria-label="Remove from playlist"
+                    title="Remove"
+                    aria-label="Remove"
                   >
                     <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                       <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -538,8 +716,8 @@
                 tabindex="0"
                 use:songContextMenu={song}
                 use:popItem={i}
-                onclick={() => selectedPlaylist && playPlaylist(selectedPlaylist, selectedPlaylist.songs.findIndex(s => s.id === song.id))}
-                onkeydown={(e) => { if (e.key === 'Enter' && selectedPlaylist) playPlaylist(selectedPlaylist, selectedPlaylist.songs.findIndex(s => s.id === song.id)); }}
+                onclick={() => { const idx = filterQuery.trim() ? activeDetail.songs.findIndex(s => s.id === song.id) : i; playActiveCollection(idx >= 0 ? idx : i); }}
+                onkeydown={(e) => { if (e.key === 'Enter') { const idx = filterQuery.trim() ? activeDetail.songs.findIndex(s => s.id === song.id) : i; playActiveCollection(idx >= 0 ? idx : i); } }}
                 class="grid grid-cols-[32px_minmax(180px,1.6fr)_80px_minmax(140px,1.2fr)_64px_36px] items-center gap-4 px-3 py-2 rounded-xl hover:bg-white/[0.04] cursor-pointer transition-colors w-full group virtual-scroll-item {player.currentSong?.id === song.id ? 'bg-accent/10' : ''}"
               >
                 <!-- 1. Index or Pulse Equalizer -->
@@ -557,7 +735,7 @@
                 <!-- 2. Track Title & Thumbnail -->
                 <div class="flex items-center gap-3 min-w-0">
                   <div class="w-10 h-10 aspect-square rounded-lg overflow-hidden bg-neutral-900 flex-shrink-0">
-                    <TrackImage src={song.thumb} alt={song.title} class="w-full h-full object-cover" />
+                    <TrackImage src={song.thumb} songId={song.id} alt={song.title} class="w-full h-full object-cover" />
                   </div>
                   <div class="min-w-0 flex-1">
                     <p class="text-xs sm:text-sm font-medium text-white truncate group-hover:text-accent transition-colors" title={song.title}>
@@ -584,13 +762,10 @@
                 <!-- 6. Remove Action -->
                 <div class="flex items-center justify-center">
                   <button
-                    onclick={(e) => {
-                      e.stopPropagation();
-                      if (selectedPlaylist) playlistStore.removeSong(selectedPlaylist.id, song.id);
-                    }}
+                    onclick={(e) => removeDetailSong(song, e)}
                     class="p-1.5 text-neutral-600 hover:text-white transition-colors cursor-pointer"
-                    title="Remove from playlist"
-                    aria-label="Remove from playlist"
+                    title="Remove"
+                    aria-label="Remove"
                   >
                     <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                       <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -613,15 +788,18 @@
         </div>
       {:else}
         <div class="flex flex-col items-center justify-center py-24 text-center">
-          <p class="text-xs font-mono text-neutral-500 tracking-wider">EMPTY PLAYLIST</p>
+          <p class="text-xs font-mono text-neutral-500 tracking-wider">
+            {activeDetail.kind === 'liked' ? 'NO LIKED SONGS YET' : activeDetail.kind === 'saved' ? 'NO DOWNLOADED TRACKS YET' : 'EMPTY PLAYLIST'}
+          </p>
         </div>
       {/if}
     </div>
   {:else}
     <!-- Overview: Grid of Playlists -->
+    {@const totalPlaylistCount = showBuiltInPlaylists ? playlistStore.playlists.length + 2 : playlistStore.playlists.length}
     <div class="flex items-center justify-between min-h-10 -mb-2 w-full select-none">
       <p class="text-xs text-neutral-500 font-mono">
-        {playlistStore.playlists.length} {playlistStore.playlists.length === 1 ? 'playlist' : 'playlists'}
+        {totalPlaylistCount} {totalPlaylistCount === 1 ? 'playlist' : 'playlists'}
       </p>
 
       <div class="flex items-center gap-2 sm:gap-3">
@@ -660,6 +838,9 @@
         <input
           bind:this={createInputEl}
           bind:value={newName}
+          maxlength={MAX_PLAYLIST_NAME_LENGTH}
+          oninput={(e) => { newName = playlistStore.sanitizeNameInput((e.currentTarget as HTMLInputElement).value); }}
+          onpaste={(e) => { const el = e.currentTarget as HTMLInputElement; playlistStore.notifyIfOversizedPaste(e, newName.length, (el.selectionEnd ?? 0) - (el.selectionStart ?? 0)); }}
           placeholder="Playlist name..."
           onkeydown={(e) => { if (e.key === 'Escape') isCreating = false; }}
           class="flex-1 bg-transparent text-sm text-white placeholder-neutral-500 focus:outline-none"
@@ -681,15 +862,103 @@
     {/if}
 
     <!-- Grid Cards -->
-    {#if playlistStore.playlists.length > 0}
+    {#if playlistStore.playlists.length > 0 || showBuiltInPlaylists}
       <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+        {#if showBuiltInPlaylists}
+          <!-- Built-In Card 1: Liked Songs -->
+          <div
+            role="button"
+            tabindex="0"
+            onclick={() => openSystemPlaylist('liked')}
+            onkeydown={(e) => { if (e.key === 'Enter') openSystemPlaylist('liked'); }}
+            class="flex flex-col gap-2 p-2.5 rounded-2xl hover:bg-white/[0.04] active:scale-[0.98] transition-all cursor-pointer group relative"
+          >
+            <div class="aspect-square rounded-xl bg-gradient-to-br from-neutral-900 via-[#151019] to-black overflow-hidden relative border border-white/5 shadow-md flex items-center justify-center">
+              <div class="absolute inset-0 bg-[radial-gradient(circle_at_center,var(--accent-muted),transparent_72%)] opacity-60"></div>
+              <div class="text-accent relative z-10">
+                <HeartIcon isLiked={true} size={36} strokeWidth={1.8} />
+              </div>
+
+              {#if likedStore.songs.length > 0}
+                <div class="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center z-20">
+                  <button
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      player.play(likedStore.songs[0], { type: 'liked', title: 'Liked Songs', songs: likedStore.songs }, 0);
+                    }}
+                    class="w-10 h-10 rounded-full bg-accent text-accent-contrast flex items-center justify-center shadow-xl cursor-pointer hover:scale-105 active:scale-95 transition-transform"
+                    title="Play Liked Songs"
+                    aria-label="Play Liked Songs"
+                  >
+                    <svg class="w-4 h-4 fill-current ml-0.5" viewBox="0 0 24 24">
+                      <path d="M8 5v14l11-7z" />
+                    </svg>
+                  </button>
+                </div>
+              {/if}
+            </div>
+
+            <div class="min-w-0">
+              <h3 class="text-xs sm:text-sm font-medium text-white truncate group-hover:text-accent transition-colors">
+                Liked Songs
+              </h3>
+              <p class="text-[11px] text-neutral-500 font-mono mt-0.5">
+                {likedStore.songs.length} {likedStore.songs.length === 1 ? 'track' : 'tracks'}
+              </p>
+            </div>
+          </div>
+
+          <!-- Built-In Card 2: Downloads -->
+          <div
+            role="button"
+            tabindex="0"
+            onclick={() => openSystemPlaylist('saved')}
+            onkeydown={(e) => { if (e.key === 'Enter') openSystemPlaylist('saved'); }}
+            class="flex flex-col gap-2 p-2.5 rounded-2xl hover:bg-white/[0.04] active:scale-[0.98] transition-all cursor-pointer group relative"
+          >
+            <div class="aspect-square rounded-xl bg-gradient-to-br from-neutral-900 via-[#101518] to-black overflow-hidden relative border border-white/5 shadow-md flex items-center justify-center">
+              <div class="absolute inset-0 bg-[radial-gradient(circle_at_center,var(--accent-subtle),transparent_72%)]"></div>
+              <svg class="w-9 h-9 text-accent relative z-10" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4" />
+              </svg>
+
+              {#if savedSongsList.length > 0}
+                <div class="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center z-20">
+                  <button
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      player.play(savedSongsList[0], { type: 'saved', title: 'Saved Tracks', songs: savedSongsList }, 0);
+                    }}
+                    class="w-10 h-10 rounded-full bg-accent text-accent-contrast flex items-center justify-center shadow-xl cursor-pointer hover:scale-105 active:scale-95 transition-transform"
+                    title="Play Downloads"
+                    aria-label="Play Downloads"
+                  >
+                    <svg class="w-4 h-4 fill-current ml-0.5" viewBox="0 0 24 24">
+                      <path d="M8 5v14l11-7z" />
+                    </svg>
+                  </button>
+                </div>
+              {/if}
+            </div>
+
+            <div class="min-w-0">
+              <h3 class="text-xs sm:text-sm font-medium text-white truncate group-hover:text-accent transition-colors">
+                Downloads
+              </h3>
+              <p class="text-[11px] text-neutral-500 font-mono mt-0.5 truncate">
+                {savedSongsList.length} {savedSongsList.length === 1 ? 'track' : 'tracks'}{#if savedSongsList.length > 0} · {savedTotalMb} MB{/if}
+              </p>
+            </div>
+          </div>
+        {/if}
+
         {#each playlistStore.playlists as pl, i (pl.id ?? i)}
           <div
             role="button"
             tabindex="0"
             use:popItem={i}
-            onclick={() => (playlistStore.selectedPlaylistId = pl.id)}
-            onkeydown={(e) => { if (e.key === 'Enter') playlistStore.selectedPlaylistId = pl.id; }}
+            onclick={() => playlistStore.selectPlaylist(pl.id)}
+            onkeydown={(e) => { if (e.key === 'Enter') playlistStore.selectPlaylist(pl.id); }}
             oncontextmenu={(e) => handleCardContextMenu(e, pl)}
             class="flex flex-col gap-2 p-2.5 rounded-2xl hover:bg-white/[0.04] transition-colors cursor-pointer group virtual-carousel-card relative"
           >
@@ -698,11 +967,11 @@
               {#if pl.songs.length >= 4}
                 <div class="grid grid-cols-2 grid-rows-2 w-full h-full">
                   {#each pl.songs.slice(0, 4) as s}
-                    <TrackImage src={s.thumb} alt={s.title} class="w-full h-full object-cover" />
+                    <TrackImage src={s.thumb} songId={s.id} alt={s.title} class="w-full h-full object-cover" />
                   {/each}
                 </div>
               {:else if pl.songs.length > 0}
-                <TrackImage src={pl.songs[0].thumb} alt={pl.songs[0].title} class="w-full h-full object-cover" />
+                <TrackImage src={pl.songs[0].thumb} songId={pl.songs[0].id} alt={pl.songs[0].title} class="w-full h-full object-cover" />
               {:else}
                 <div class="w-full h-full flex items-center justify-center text-neutral-700">
                   <svg class="w-10 h-10" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">

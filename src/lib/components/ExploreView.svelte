@@ -145,7 +145,7 @@
         >
           <!-- Thumbnail with Overlay Play Button -->
           <div class="relative w-full aspect-square rounded-lg bg-neutral-900 overflow-hidden flex-shrink-0">
-            <TrackImage src={song.thumb} alt={song.title} class="w-full h-full object-cover" />
+            <TrackImage src={song.thumb} songId={song.id} alt={song.title} class="w-full h-full object-cover" />
             <div class="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
               <div class="w-8 h-8 rounded-full bg-white text-black flex items-center justify-center shadow">
                 <svg class="w-4 h-4 fill-current ml-0.5" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>

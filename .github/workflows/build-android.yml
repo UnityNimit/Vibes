@@ -62,6 +62,10 @@ jobs:
         run: npm run build
 
       - name: Build Android Universal APK via Tauri CLI
+        env:
+          VIBES_GOOGLE_WEB_CLIENT_ID: ${{ secrets.VIBES_GOOGLE_WEB_CLIENT_ID }}
+          VIBES_GOOGLE_ANDROID_CLIENT_ID: ${{ secrets.VIBES_GOOGLE_ANDROID_CLIENT_ID }}
+          VIBES_SOCIAL_API_URL: ${{ secrets.VIBES_SOCIAL_API_URL }}
         run: |
           chmod +x src-tauri/gen/android/gradlew
           npx tauri android build --apk --target aarch64 armv7 i686 x86_64 --ci

@@ -33,8 +33,20 @@ function getScrollParent(node: HTMLElement): HTMLElement | null {
 }
 
 function isInitiallyVisible(node: HTMLElement, scrollParent: HTMLElement | null): boolean {
+  if (scrollParent) {
+    // Hidden tab / collapsed panel (e.g. display: none): don't trap items at opacity: 0
+    if (scrollParent.clientHeight === 0 || scrollParent.clientWidth === 0) {
+      return true;
+    }
+    const relTop = node.offsetTop - scrollParent.scrollTop;
+    const nodeH = node.offsetHeight || 56;
+    if (relTop + nodeH >= 0 && relTop <= scrollParent.clientHeight + 80) {
+      return true;
+    }
+  }
+
   const rect = node.getBoundingClientRect();
-  if (rect.width === 0 && rect.height === 0) return false;
+  if (rect.width === 0 && rect.height === 0) return true;
 
   const vh = window.innerHeight || 800;
   const vw = window.innerWidth || 1200;

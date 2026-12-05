@@ -4,11 +4,12 @@
   import HeartIcon from './HeartIcon.svelte';
 
   interface Props {
-    currentTab: 'search' | 'liked' | 'saved' | 'playlists' | 'jam' | 'settings' | 'now_playing';
-    onSelectTab: (tab: 'search' | 'liked' | 'saved' | 'playlists' | 'jam' | 'settings' | 'now_playing') => void;
+    currentTab: 'search' | 'liked' | 'saved' | 'playlists' | 'jam' | 'settings' | 'history' | 'now_playing';
+    onSelectTab: (tab: 'search' | 'liked' | 'saved' | 'playlists' | 'jam' | 'settings' | 'history' | 'now_playing') => void;
+    paused?: boolean;
   }
 
-  let { currentTab, onSelectTab }: Props = $props();
+  let { currentTab, onSelectTab, paused = false }: Props = $props();
 </script>
 
 <aside class="w-12 sm:w-16 h-full bg-black border-none flex flex-col items-center pt-2 sm:pt-3 pb-28 select-none flex-shrink-0 font-sans z-30">
@@ -70,6 +71,7 @@
     >
       <JamIcon
         active={jamStore.status === 'connected'}
+        {paused}
         size={20}
         strokeWidth={2}
       />
@@ -78,7 +80,7 @@
     <!-- Settings Tab (Directly below Jam) -->
     <button
       onclick={() => onSelectTab('settings')}
-      class="w-10 h-10 flex items-center justify-center transition-colors duration-150 cursor-pointer {currentTab === 'settings' ? 'text-accent' : 'text-neutral-500 hover:text-white'}"
+      class="w-10 h-10 flex items-center justify-center transition-colors duration-150 cursor-pointer {currentTab === 'settings' || currentTab === 'history' ? 'text-accent' : 'text-neutral-500 hover:text-white'}"
       title="Settings"
       aria-label="Settings"
     >

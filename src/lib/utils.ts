@@ -1,3 +1,12 @@
+export const MAX_PLAYLIST_NAME_LENGTH = 40;
+
+export function formatToastLabel(text?: string | null, maxLen = 18): string {
+  const clean = (text || '').trim().replace(/\s+/g, ' ');
+  if (!clean) return '';
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
+
 export function formatTime(seconds: number): string {
   if (isNaN(seconds) || seconds < 0) return '0:00';
   const mins = Math.floor(seconds / 60);
@@ -58,11 +67,17 @@ export function cleanArtistName(artist?: string, title?: string, album?: string)
 export function getHighQualityThumbCandidates(
   src?: string | null,
   songId?: string | null,
-  highQuality: boolean = false
+  highQuality: boolean = false,
+  localThumbUrl?: string | null
 ): string[] {
-  if (!src && !songId) return [];
-
   const candidates: string[] = [];
+  const localUrl = (localThumbUrl || '').trim();
+  if (localUrl) {
+    candidates.push(localUrl);
+  }
+
+  if (!src && !songId) return candidates;
+
   const raw = (src || '').trim();
 
   // 1. Google User Content / YouTube Music album art (high quality square crop)
@@ -71,10 +86,12 @@ export function getHighQualityThumbCandidates(
     const upgraded = raw
       .replace(/=w\d+-h\d+[^?#]*/, `=${size}-l90-rj`)
       .replace(/=s\d+[^?#]*/, `=${size}`);
-    if (upgraded !== raw) {
+    if (upgraded !== raw && !candidates.includes(upgraded)) {
       candidates.push(upgraded);
     }
-    candidates.push(raw);
+    if (!candidates.includes(raw)) {
+      candidates.push(raw);
+    }
     return candidates;
   }
 

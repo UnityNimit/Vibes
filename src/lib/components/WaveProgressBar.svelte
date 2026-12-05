@@ -29,6 +29,9 @@
   let dragRatio = 0;
   let currentRatio = 0;
   let cachedAccent = '#ffffff';
+  let cachedCtx: CanvasRenderingContext2D | null = null;
+  let cachedDpr = 1;
+  let isPageVisible = typeof document === 'undefined' ? true : document.visibilityState === 'visible';
 
   let rafId: number | null = null;
   let isAnimating = false;
@@ -46,7 +49,8 @@
   function updateCanvasResolution() {
     if (!canvasEl || !containerEl) return;
     const rect = containerEl.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    cachedDpr = dpr;
     const w = Math.floor(rect.width);
     const h = height;
 
@@ -57,6 +61,9 @@
       canvasEl.height = h * dpr;
       canvasEl.style.width = `${w}px`;
       canvasEl.style.height = `${h}px`;
+    }
+    if (!cachedCtx) {
+      cachedCtx = canvasEl.getContext('2d');
     }
   }
 
@@ -92,10 +99,10 @@
 
   function drawWave() {
     if (!canvasEl) return;
-    const ctx = canvasEl.getContext('2d');
+    const ctx = cachedCtx || (cachedCtx = canvasEl.getContext('2d'));
     if (!ctx) return;
 
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = cachedDpr || (cachedDpr = Math.min(window.devicePixelRatio || 1, 2));
     const width = canvasEl.width;
     const canvasH = canvasEl.height;
     const centerY = canvasH / 2;
@@ -180,7 +187,7 @@
   function loop(now: number) {
     if (!isAnimating) return;
 
-    const dt = Math.min(0.1, (now - lastFrameTime) / 1000);
+    const dt = Math.min(0.1, Math.max(0, (now - lastFrameTime) / 1000));
     lastFrameTime = now;
 
     if (player.isPlaying && !isDragging) {
@@ -194,7 +201,7 @@
   }
 
   function syncAnimationState() {
-    const shouldRun = active && (player.isPlaying || isDragging);
+    const shouldRun = active && isPageVisible && (player.isPlaying || isDragging);
     if (shouldRun) {
       if (!isAnimating) {
         isAnimating = true;
@@ -209,7 +216,7 @@
           rafId = null;
         }
       }
-      if (active) {
+      if (isPageVisible) {
         renderSingleFrame();
       }
     }
@@ -224,7 +231,8 @@
   $effect(() => {
     const _t = player.currentTime;
     const _dur = player.duration;
-    if (active && !player.isPlaying && !isDragging) {
+    const _id = player.currentSong?.id;
+    if ((active || !player.isPlaying) && !isDragging && !isAnimating) {
       renderSingleFrame();
     }
   });
@@ -297,9 +305,16 @@
       resizeObserver.observe(containerEl);
     }
 
+    const onVisibility = () => {
+      isPageVisible = document.visibilityState === 'visible';
+      syncAnimationState();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
     syncAnimationState();
 
     return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
       isAnimating = false;
       if (rafId !== null) cancelAnimationFrame(rafId);
       if (resizeObserver) resizeObserver.disconnect();
@@ -315,7 +330,7 @@
   });
 </script>
 
-<div class="relative w-full flex items-center cursor-pointer touch-none select-none {className}" bind:this={containerEl}>
+<div data-no-card-swipe="true" class="relative w-full flex items-center cursor-pointer touch-none select-none {className}" bind:this={containerEl}>
   <canvas
     bind:this={canvasEl}
     onpointerdown={handlePointerDown}

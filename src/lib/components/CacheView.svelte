@@ -5,6 +5,7 @@
   import { isMobile } from '../platform';
   import { player } from '../player.svelte';
   import { savedStore } from '../savedStore.svelte';
+  import { navigationStore } from '../navigationStore.svelte';
   import { formatBytes } from '../utils';
   import { songContextMenu } from '../songContextMenuStore.svelte';
   import { popItem } from '../popAction';
@@ -52,8 +53,10 @@
       await invoke('delete_cache', { id });
       await savedStore.refresh();
       stats = await invoke<CacheStats>('get_stats');
+      navigationStore.showToastNotification('Removed download', 1300, 'neutral');
     } catch (err) {
       console.error(err);
+      navigationStore.showToastNotification('Remove failed', 1500, 'error');
     }
   }
 
@@ -132,7 +135,7 @@
             <!-- Track: Thumbnail + Title & Artist -->
             <div class="flex items-center gap-3 min-w-0 flex-1">
               <div class="w-12 h-12 rounded-lg bg-[#111114] overflow-hidden flex-shrink-0 relative">
-                <TrackImage src={item.thumb} alt={item.title} class="w-full h-full object-cover" iconClass="w-5 h-5 text-neutral-500" />
+                <TrackImage src={item.thumb} songId={item.id} alt={item.title} class="w-full h-full object-cover" iconClass="w-5 h-5 text-neutral-500" />
               </div>
               <div class="flex flex-col min-w-0 flex-1">
                 <h3 class="text-sm font-medium truncate {player.currentSong?.id === item.id ? 'text-accent' : 'text-neutral-100'}">
@@ -189,7 +192,7 @@
             <!-- 2. Track: Thumbnail + Title -->
             <div class="flex items-center gap-3 min-w-0">
               <div class="w-10 h-10 aspect-square rounded-lg bg-[#111114] overflow-hidden flex-shrink-0">
-                <TrackImage src={item.thumb} alt={item.title} class="w-full h-full object-cover" iconClass="w-4 h-4 text-neutral-500" />
+                <TrackImage src={item.thumb} songId={item.id} alt={item.title} class="w-full h-full object-cover" iconClass="w-4 h-4 text-neutral-500" />
               </div>
               <div class="flex flex-col min-w-0 flex-1">
                 <div class="flex items-center gap-1.5">

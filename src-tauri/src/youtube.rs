@@ -2,6 +2,7 @@ use crate::models::{Playlist, SearchPage, Song};
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE, USER_AGENT};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use std::process::Command;
 use std::sync::{LazyLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -689,142 +690,227 @@ pub async fn prewarm_session() {
     let _ = get_or_refresh_visitor_session(client, false).await;
 }
 
-pub async fn resolve_stream_url_innertube(video_id: &str) -> Result<String, String> {
-    let client = &HTTP_CLIENT;
+struct InnerTubeClientProfile {
+    client_name: &'static str,
+    client_version: &'static str,
+    client_id: &'static str,
+    device_make: &'static str,
+    device_model: &'static str,
+    os_name: &'static str,
+    os_version: &'static str,
+    user_agent: &'static str,
+    origin: Option<&'static str>,
+    use_cookies: bool,
+}
 
-    for attempt in 0..2 {
-        let force_refresh = attempt > 0;
-        let (visitor_id, cookies_str) = match get_or_refresh_visitor_session(&client, force_refresh).await {
-            Ok(v) => v,
-            Err(e) => {
-                if attempt == 0 {
-                    continue;
-                }
-                return Err(e);
+const STREAM_CLIENT_PROFILES: &[InnerTubeClientProfile] = &[
+    InnerTubeClientProfile {
+        client_name: "VISIONOS",
+        client_version: "1.02",
+        client_id: "101",
+        device_make: "Apple",
+        device_model: "RealityDevice17,1",
+        os_name: "visionOS",
+        os_version: "26.5.23O471",
+        user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+        origin: Some("https://www.youtube.com"),
+        use_cookies: true,
+    },
+    InnerTubeClientProfile {
+        client_name: "ANDROID_VR",
+        client_version: "1.65.10",
+        client_id: "28",
+        device_make: "Oculus",
+        device_model: "Quest 3",
+        os_name: "Android",
+        os_version: "12L",
+        user_agent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+        origin: None,
+        use_cookies: false,
+    },
+    InnerTubeClientProfile {
+        client_name: "IOS",
+        client_version: "20.10.4",
+        client_id: "5",
+        device_make: "Apple",
+        device_model: "iPhone16,2",
+        os_name: "iPhone",
+        os_version: "18.3.2.22D82",
+        user_agent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+        origin: None,
+        use_cookies: false,
+    },
+];
+
+async fn fetch_audio_stream_for_profile(
+    client: &reqwest::Client,
+    profile: &InnerTubeClientProfile,
+    video_id: &str,
+    visitor_id: &str,
+    cookies_str: &str,
+) -> Result<String, String> {
+    let mut payload = json!({
+        "context": {
+            "client": {
+                "clientName": profile.client_name,
+                "clientVersion": profile.client_version,
+                "deviceMake": profile.device_make,
+                "deviceModel": profile.device_model,
+                "osName": profile.os_name,
+                "osVersion": profile.os_version,
+                "hl": "en",
+                "timeZone": "UTC",
+                "utcOffsetMinutes": 0
             }
-        };
+        },
+        "videoId": video_id,
+        "contentCheckOk": true,
+        "racyCheckOk": true
+    });
 
-        let payload = json!({
-            "context": {
-                "client": {
-                    "clientName": "VISIONOS",
-                    "clientVersion": "1.02",
-                    "deviceMake": "Apple",
-                    "deviceModel": "RealityDevice17,1",
-                    "osName": "visionOS",
-                    "osVersion": "26.5.23O471",
-                    "hl": "en",
-                    "timeZone": "UTC",
-                    "utcOffsetMinutes": 0
-                }
-            },
-            "videoId": video_id,
-            "playbackContext": {
-                "contentPlaybackContext": {
-                    "html5Preference": "HTML5_PREF_WANTS"
-                }
-            },
-            "contentCheckOk": true,
-            "racyCheckOk": true
+    if profile.origin.is_some() {
+        payload["playbackContext"] = json!({
+            "contentPlaybackContext": {
+                "html5Preference": "HTML5_PREF_WANTS"
+            }
         });
+    }
 
-        let mut headers = HeaderMap::new();
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        headers.insert("X-Youtube-Client-Name", HeaderValue::from_static("101"));
-        headers.insert("X-Youtube-Client-Version", HeaderValue::from_static("1.02"));
-        headers.insert("Origin", HeaderValue::from_static("https://www.youtube.com"));
-        headers.insert(
-            USER_AGENT,
-            HeaderValue::from_static(
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
-            ),
-        );
-        if let Ok(v_header) = HeaderValue::from_str(&visitor_id) {
+    let mut headers = HeaderMap::new();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    headers.insert(
+        "X-Youtube-Client-Name",
+        HeaderValue::from_static(profile.client_id),
+    );
+    headers.insert(
+        "X-Youtube-Client-Version",
+        HeaderValue::from_static(profile.client_version),
+    );
+    if let Some(origin) = profile.origin {
+        headers.insert("Origin", HeaderValue::from_static(origin));
+    }
+    headers.insert(USER_AGENT, HeaderValue::from_static(profile.user_agent));
+    if !visitor_id.is_empty() {
+        if let Ok(v_header) = HeaderValue::from_str(visitor_id) {
             headers.insert("X-Goog-Visitor-Id", v_header);
         }
-        if !cookies_str.is_empty() {
-            if let Ok(c_header) = HeaderValue::from_str(&cookies_str) {
-                headers.insert("Cookie", c_header);
-            }
+    }
+    if profile.use_cookies && !cookies_str.is_empty() {
+        if let Ok(c_header) = HeaderValue::from_str(cookies_str) {
+            headers.insert("Cookie", c_header);
         }
+    }
 
-        let resp = match client
-            .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-            .headers(headers)
-            .json(&payload)
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                if attempt == 0 {
-                    continue;
-                }
-                return Err(format!("Player request failed: {}", e));
-            }
-        };
+    let resp = client
+        .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+        .headers(headers)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("Player request failed ({}): {}", profile.client_name, e))?;
 
-        let data: Value = match resp.json().await {
-            Ok(d) => d,
-            Err(e) => {
-                if attempt == 0 {
-                    continue;
-                }
-                return Err(format!("Failed to parse player JSON: {}", e));
-            }
-        };
+    let data: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse player JSON ({}): {}", profile.client_name, e))?;
 
-        let status = data
-            .pointer("/playabilityStatus/status")
-            .and_then(|s| s.as_str())
-            .unwrap_or("");
+    let status = data
+        .pointer("/playabilityStatus/status")
+        .and_then(|s| s.as_str())
+        .unwrap_or("");
 
-        if status != "OK" {
-            if attempt == 0 {
-                continue;
-            }
-            let reason = data
-                .pointer("/playabilityStatus/reason")
-                .and_then(|r| r.as_str())
-                .unwrap_or(status);
-            return Err(format!("Video not playable: {}", reason));
-        }
+    if status != "OK" {
+        let reason = data
+            .pointer("/playabilityStatus/reason")
+            .and_then(|r| r.as_str())
+            .unwrap_or(status);
+        return Err(format!("Video not playable ({}): {}", profile.client_name, reason));
+    }
 
-        let adaptive_formats = data
-            .pointer("/streamingData/adaptiveFormats")
-            .and_then(|f| f.as_array());
+    if let Some(formats) = data
+        .pointer("/streamingData/adaptiveFormats")
+        .and_then(|f| f.as_array())
+    {
+        let mut audio_streams: Vec<(&Value, i64)> = formats
+            .iter()
+            .filter(|f| {
+                let mime = f.get("mimeType").and_then(|m| m.as_str()).unwrap_or("");
+                let has_url = f.get("url").and_then(|u| u.as_str()).is_some();
+                mime.starts_with("audio/") && has_url
+            })
+            .map(|f| {
+                let bitrate = f.get("bitrate").and_then(|b| b.as_i64()).unwrap_or(0);
+                let mime = f.get("mimeType").and_then(|m| m.as_str()).unwrap_or("");
+                let bonus = if mime.contains("mp4a") || mime.contains("audio/mp4") {
+                    50_000
+                } else {
+                    0
+                };
+                (f, bitrate + bonus)
+            })
+            .collect();
 
-        if let Some(formats) = adaptive_formats {
-            let mut audio_streams: Vec<(&Value, i64)> = formats
-                .iter()
-                .filter(|f| {
-                    let mime = f.get("mimeType").and_then(|m| m.as_str()).unwrap_or("");
-                    let has_url = f.get("url").and_then(|u| u.as_str()).is_some();
-                    mime.starts_with("audio/") && has_url
-                })
-                .map(|f| {
-                    let bitrate = f.get("bitrate").and_then(|b| b.as_i64()).unwrap_or(0);
-                    let mime = f.get("mimeType").and_then(|m| m.as_str()).unwrap_or("");
-                    let bonus = if mime.contains("mp4a") || mime.contains("audio/mp4") {
-                        50_000
-                    } else {
-                        0
-                    };
-                    (f, bitrate + bonus)
-                })
-                .collect();
+        audio_streams.sort_by(|a, b| b.1.cmp(&a.1));
 
-            audio_streams.sort_by(|a, b| b.1.cmp(&a.1));
-
-            if let Some((best, _)) = audio_streams.first() {
-                if let Some(url) = best.get("url").and_then(|u| u.as_str()) {
-                    return Ok(url.to_string());
-                }
+        if let Some((best, _)) = audio_streams.first() {
+            if let Some(url) = best.get("url").and_then(|u| u.as_str()) {
+                return Ok(url.to_string());
             }
         }
     }
 
-    Err("No direct audio streams returned".to_string())
+    Err(format!(
+        "No direct audio streams returned ({})",
+        profile.client_name
+    ))
+}
+
+pub async fn resolve_stream_url_innertube(video_id: &str) -> Result<String, String> {
+    resolve_stream_url_innertube_with_options(video_id, false).await
+}
+
+pub async fn resolve_stream_url_innertube_with_options(
+    video_id: &str,
+    rotate_profiles: bool,
+) -> Result<String, String> {
+    let client = &HTTP_CLIENT;
+    let mut last_err = "No direct audio streams returned".to_string();
+    let profile_count = STREAM_CLIENT_PROFILES.len();
+    let start_offset = if rotate_profiles && profile_count > 1 {
+        1
+    } else {
+        0
+    };
+
+    for attempt in 0..2 {
+        let force_refresh = attempt > 0 || rotate_profiles;
+        let (visitor_id, cookies_str) =
+            match get_or_refresh_visitor_session(client, force_refresh).await {
+                Ok(v) => v,
+                Err(e) => {
+                    last_err = e;
+                    continue;
+                }
+            };
+
+        for step in 0..profile_count {
+            let profile = &STREAM_CLIENT_PROFILES[(start_offset + step) % profile_count];
+            match fetch_audio_stream_for_profile(
+                client,
+                profile,
+                video_id,
+                &visitor_id,
+                &cookies_str,
+            )
+            .await
+            {
+                Ok(url) => return Ok(url),
+                Err(e) => last_err = e,
+            }
+        }
+    }
+
+    Err(last_err)
 }
 
 pub fn invalidate_stream_cache(video_id: &str) {
@@ -850,7 +936,7 @@ pub async fn resolve_stream_url_force(video_id: &str, force_fresh: bool) -> Resu
     }
 
     // 2. Try native ultra-fast InnerTube stream extractor first (works everywhere, zero external dependencies)
-    match resolve_stream_url_innertube(video_id).await {
+    match resolve_stream_url_innertube_with_options(video_id, force_fresh).await {
         Ok(stream_url) => {
             if let Ok(mut cache) = STREAM_CACHE.write() {
                 cache.insert(video_id.to_string(), (stream_url.clone(), Instant::now()));
@@ -862,8 +948,8 @@ pub async fn resolve_stream_url_force(video_id: &str, force_fresh: bool) -> Resu
         }
     }
 
-    // 3. Desktop fallback: yt-dlp on Windows if available
-    #[cfg(target_os = "windows")]
+    // 3. Desktop fallback: yt-dlp if available on PATH (Windows, Linux, macOS)
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     {
         let video_id_owned = video_id.to_string();
         let url = format!("https://www.youtube.com/watch?v={}", video_id_owned);
@@ -872,11 +958,16 @@ pub async fn resolve_stream_url_force(video_id: &str, force_fresh: bool) -> Resu
             let mut cmd = Command::new("yt-dlp");
             cmd.env("PYTHONHTTPSVERIFY", "0");
             cmd.args(["--no-playlist", "--no-warnings", "-f", "ba[ext=m4a]/ba", "-g", &url]);
+            #[cfg(target_os = "windows")]
             cmd.creation_flags(CREATE_NO_WINDOW);
 
-            let output = cmd
-                .output()
-                .map_err(|e| format!("Failed to execute stream resolver: {}", e))?;
+            let output = cmd.output().map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    "Stream fallback unavailable (yt-dlp not found)".to_string()
+                } else {
+                    format!("Failed to execute stream resolver: {}", e)
+                }
+            })?;
 
             if !output.status.success() {
                 let err = String::from_utf8_lossy(&output.stderr);
@@ -903,7 +994,7 @@ pub async fn resolve_stream_url_force(video_id: &str, force_fresh: bool) -> Resu
         return Ok(stream_url);
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     Err("Failed to resolve audio stream URL".to_string())
 }
 
@@ -1844,6 +1935,7 @@ pub async fn import_youtube_playlist(playlist_id: &str) -> Result<Playlist, Stri
         id: pl_id,
         name: playlist_name,
         created_at: now,
+        updated_at: now,
         songs,
     };
 
@@ -1960,6 +2052,7 @@ pub async fn import_spotify_playlist(spotify_id: &str, is_album: bool) -> Result
         id: pl_id,
         name: pl_name,
         created_at: now,
+        updated_at: now,
         songs: resolved_songs,
     };
 

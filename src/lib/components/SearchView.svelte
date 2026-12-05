@@ -21,6 +21,10 @@
   let isLoadingMore = $derived(searchStore.isLoadingMore);
   let hasSearched = $derived(searchStore.hasSearched);
   let scrollContainerEl = $state<HTMLDivElement | null>(null);
+  let searchAreaEl = $state<HTMLDivElement | null>(null);
+  let searchInputEl = $state<HTMLInputElement | null>(null);
+  let isSearchFocused = $state<boolean>(false);
+  let showSearchHistory = $derived(isSearchFocused || (!hasSearched && query.trim().length > 0));
   let isMobileView = $state(isMobile());
 
   // Containers for horizontal carousels
@@ -37,7 +41,71 @@
   let didDrag = false;
 
   let historyTouchTimer: ReturnType<typeof setTimeout> | null = null;
+  let focusOutTimer: ReturnType<typeof setTimeout> | null = null;
+  let pointerInsideResetTimer: ReturnType<typeof setTimeout> | null = null;
+  let pointerInsideSearchArea = false;
   let activeHistoryItem = $state<string | null>(null);
+
+  function clearFocusTimers() {
+    if (focusOutTimer) {
+      clearTimeout(focusOutTimer);
+      focusOutTimer = null;
+    }
+    if (pointerInsideResetTimer) {
+      clearTimeout(pointerInsideResetTimer);
+      pointerInsideResetTimer = null;
+    }
+  }
+
+  function openSearchFocus() {
+    if (focusOutTimer) {
+      clearTimeout(focusOutTimer);
+      focusOutTimer = null;
+    }
+    isSearchFocused = true;
+  }
+
+  function closeSearchFocus(blurInput = false) {
+    clearFocusTimers();
+    pointerInsideSearchArea = false;
+    isSearchFocused = false;
+    activeHistoryItem = null;
+    if (blurInput && typeof document !== 'undefined' && document.activeElement === searchInputEl) {
+      searchInputEl?.blur();
+    }
+  }
+
+  function handleSearchFocusOut(e: FocusEvent) {
+    if (pointerInsideSearchArea) return;
+    const nextTarget = e.relatedTarget as Node | null;
+    if (nextTarget && searchAreaEl?.contains(nextTarget)) return;
+    if (focusOutTimer) clearTimeout(focusOutTimer);
+    // Defer collapse slightly so outside clicks register on unshifted targets first
+    focusOutTimer = setTimeout(() => {
+      focusOutTimer = null;
+      if (pointerInsideSearchArea) return;
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      if (activeEl && searchAreaEl?.contains(activeEl)) return;
+      isSearchFocused = false;
+      activeHistoryItem = null;
+    }, 140);
+  }
+
+  function handleWindowPointerUp() {
+    if (!pointerInsideSearchArea) return;
+    if (pointerInsideResetTimer) clearTimeout(pointerInsideResetTimer);
+    pointerInsideResetTimer = setTimeout(() => {
+      pointerInsideResetTimer = null;
+      pointerInsideSearchArea = false;
+    }, 120);
+  }
+
+  function handleWindowClick(e: MouseEvent) {
+    if (!isSearchFocused) return;
+    if (searchAreaEl && e.target instanceof Node && !searchAreaEl.contains(e.target)) {
+      closeSearchFocus(true);
+    }
+  }
 
   function handleHistoryTouchStart(item: string) {
     if (historyTouchTimer) clearTimeout(historyTouchTimer);
@@ -55,9 +123,10 @@
 
   onMount(() => {
     isMobileView = isMobile();
-    if (feedStore.recommendedSongs.length === 0 || Date.now() - feedStore.lastUpdated > 10 * 60 * 1000) {
-      feedStore.refreshAllFeeds(true);
-    }
+    feedStore.ensureFeedsReady();
+    window.addEventListener('click', handleWindowClick);
+    window.addEventListener('pointerup', handleWindowPointerUp);
+    window.addEventListener('pointercancel', handleWindowPointerUp);
     if (scrollContainerEl && searchStore.scrollTop > 0) {
       requestAnimationFrame(() => {
         if (scrollContainerEl) {
@@ -67,6 +136,10 @@
     }
     return () => {
       if (historyTouchTimer) clearTimeout(historyTouchTimer);
+      clearFocusTimers();
+      window.removeEventListener('click', handleWindowClick);
+      window.removeEventListener('pointerup', handleWindowPointerUp);
+      window.removeEventListener('pointercancel', handleWindowPointerUp);
     };
   });
 
@@ -190,10 +263,12 @@
   }
 
   function handleInput(e: Event) {
+    openSearchFocus();
     searchStore.onQueryInput((e.target as HTMLInputElement).value);
   }
 
   async function search(searchQuery?: string) {
+    closeSearchFocus(true);
     await searchStore.search(searchQuery);
     if (scrollContainerEl) {
       scrollContainerEl.scrollTop = 0;
@@ -222,8 +297,50 @@
   }
 
   function clearSearch() {
+    closeSearchFocus(false);
     searchStore.clear();
   }
+
+  function clearSearchFromButton() {
+    const keepFocused =
+      isSearchFocused ||
+      (typeof document !== 'undefined' && document.activeElement === searchInputEl);
+    searchStore.clear();
+    activeHistoryItem = null;
+    if (keepFocused) {
+      openSearchFocus();
+      searchInputEl?.focus();
+    } else {
+      closeSearchFocus(false);
+    }
+  }
+
+  let lastHomeTrigger = navigationStore.homeTrigger;
+  $effect(() => {
+    const trigger = navigationStore.homeTrigger;
+    if (trigger !== lastHomeTrigger) {
+      lastHomeTrigger = trigger;
+      closeSearchFocus(true);
+      if (scrollContainerEl) {
+        scrollContainerEl.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }
+  });
+
+  $effect(() => {
+    if (navigationStore.currentTab !== 'search' && isSearchFocused) {
+      closeSearchFocus(false);
+    }
+  });
+
+  $effect(() => {
+    if (isSearchFocused && !hasSearched && query.trim() === '') {
+      return navigationStore.register('search_focus', 8, () => {
+        closeSearchFocus(true);
+        return true;
+      });
+    }
+  });
 
   $effect(() => {
     if (hasSearched || query.trim() !== '') {
@@ -258,6 +375,7 @@
     <div class="relative aspect-square w-full rounded-xl overflow-hidden bg-[#111114] shadow-md pointer-events-none flex-shrink-0">
       <TrackImage
         src={song.thumb}
+        songId={song.id}
         alt={song.title}
         class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 pointer-events-none"
         iconClass="w-8 h-8 text-neutral-600"
@@ -289,7 +407,18 @@
   class="flex-1 h-full overflow-y-auto px-3 sm:px-6 pt-2 sm:pt-3 pb-28 flex flex-col gap-5 sm:gap-6 select-none font-sans bg-black w-full smooth-scroll-container"
 >
   <!-- Search Input Bar & Recommendations -->
-  <div class="flex flex-col gap-3 w-full">
+  <div
+    bind:this={searchAreaEl}
+    onpointerdowncapture={() => {
+      if (focusOutTimer) {
+        clearTimeout(focusOutTimer);
+        focusOutTimer = null;
+      }
+      pointerInsideSearchArea = true;
+    }}
+    onfocusout={handleSearchFocusOut}
+    class="flex flex-col gap-3 w-full"
+  >
     <div class="relative w-full h-10">
       <div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-neutral-500">
         <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -298,9 +427,12 @@
       </div>
 
       <input
+        bind:this={searchInputEl}
         type="text"
         placeholder="Search track, artist, album..."
         value={query}
+        onfocus={openSearchFocus}
+        onclick={openSearchFocus}
         oninput={handleInput}
         onkeydown={handleKeyDown}
         class="w-full h-10 bg-[#0e0e11] text-white pl-10 pr-10 rounded-xl border-none outline-none focus:outline-none focus:ring-0 focus:border-none focus-visible:outline-none text-xs sm:text-sm font-normal transition-colors placeholder:text-neutral-500 font-sans shadow-none"
@@ -308,7 +440,9 @@
 
       {#if query}
         <button
-          onclick={clearSearch}
+          type="button"
+          onmousedown={(e) => { if (isSearchFocused) e.preventDefault(); }}
+          onclick={clearSearchFromButton}
           class="absolute inset-y-0 right-0 pr-3.5 flex items-center text-neutral-500 hover:text-white transition-colors cursor-pointer"
           title="Clear search"
           aria-label="Clear search"
@@ -320,9 +454,9 @@
       {/if}
     </div>
 
-    <!-- Recent Search History Pills (Sleek, minimal pills; cross button layered directly over text) -->
-    {#if feedStore.recentSearches.length > 0}
-      <div class="flex flex-wrap gap-1.5 items-center pt-0.5">
+    <!-- Recent Search History Pills (Only shown while search bar is selected / typing) -->
+    {#if showSearchHistory && feedStore.recentSearches.length > 0}
+      <div class="flex flex-wrap gap-1.5 items-center pt-0.5 anim-history-in">
         {#each feedStore.recentSearches.slice(0, 10) as item}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div
@@ -340,10 +474,13 @@
             </button>
             <button
               type="button"
+              onmousedown={(e) => e.preventDefault()}
               onclick={(e) => {
                 e.stopPropagation();
+                openSearchFocus();
                 feedStore.removeSearch(item);
                 if (activeHistoryItem === item) activeHistoryItem = null;
+                navigationStore.showToastNotification('Removed', 1100, 'neutral');
               }}
               class="absolute right-0.5 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full bg-neutral-900/90 hover:bg-neutral-800 text-neutral-400 hover:text-white flex items-center justify-center transition-all duration-150 cursor-pointer border border-white/10 shadow-sm text-[9px] z-10 active:scale-90 {activeHistoryItem === item ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto'}"
               title={`Remove ${item} from history`}
@@ -355,9 +492,12 @@
         {/each}
         <button
           type="button"
+          onmousedown={(e) => e.preventDefault()}
           onclick={() => {
+            openSearchFocus();
             activeHistoryItem = null;
             feedStore.clearRecentSearches();
+            navigationStore.showToastNotification('History cleared', 1200, 'neutral');
           }}
           class="px-2 py-1 text-[11px] text-neutral-500 hover:text-neutral-300 bg-transparent border-none cursor-pointer transition-colors"
           title="Clear all recent searches"
@@ -365,11 +505,12 @@
           Clear
         </button>
       </div>
-    {:else if !hasSearched && !query && feedStore.recommendedSearches.length > 0}
-      <!-- Dynamic Recommended Searches (Updating according to recommendation system & current vibe) -->
-      <div class="flex flex-wrap gap-2 items-center pt-0.5">
+    {:else if showSearchHistory && !hasSearched && !query.trim() && feedStore.recommendedSearches.length > 0}
+      <!-- Dynamic Recommended Searches (Shown when selecting search with empty history) -->
+      <div class="flex flex-wrap gap-2 items-center pt-0.5 anim-history-in">
         {#each feedStore.recommendedSearches as tag}
           <button
+            type="button"
             onclick={() => search(tag)}
             class="px-3 py-1.5 rounded-lg bg-[#0e0e11] hover:bg-[#16161c] text-xs text-neutral-300 hover:text-white border-none transition-all duration-200 font-normal cursor-pointer hover:scale-[1.02] active:scale-[0.98]"
           >
@@ -417,7 +558,7 @@
             <!-- Track: Thumbnail + Title & Artist -->
             <div class="flex items-center gap-3 min-w-0 flex-1">
               <div class="w-12 h-12 rounded-lg bg-[#111114] overflow-hidden flex-shrink-0 relative">
-                <TrackImage src={song.thumb} alt={song.title} class="w-full h-full object-cover" iconClass="w-5 h-5 text-neutral-500" />
+                <TrackImage src={song.thumb} songId={song.id} alt={song.title} class="w-full h-full object-cover" iconClass="w-5 h-5 text-neutral-500" />
               </div>
               <div class="flex flex-col min-w-0 flex-1">
                 <h3 class="text-sm font-medium truncate {player.currentSong?.id === song.id ? 'text-accent' : 'text-neutral-100'}">
@@ -465,7 +606,7 @@
             <!-- 2. Track: Thumbnail + Title -->
             <div class="flex items-center gap-3 min-w-0">
               <div class="w-10 h-10 aspect-square rounded-lg bg-[#111114] overflow-hidden flex-shrink-0">
-                <TrackImage src={song.thumb} alt={song.title} class="w-full h-full object-cover" iconClass="w-4 h-4 text-neutral-500" />
+                <TrackImage src={song.thumb} songId={song.id} alt={song.title} class="w-full h-full object-cover" iconClass="w-4 h-4 text-neutral-500" />
               </div>
               <div class="flex flex-col min-w-0 flex-1">
                 <div class="flex items-center gap-1.5">
@@ -526,6 +667,26 @@
         <div class="flex items-center justify-between">
           <h2 class="text-sm sm:text-base font-semibold text-white tracking-tight">Recommended for You</h2>
           <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              onclick={async () => {
+                if (typeof navigator !== 'undefined' && !navigator.onLine) {
+                  navigationStore.showToastNotification('Offline', 1400, 'error');
+                  return;
+                }
+                navigationStore.showToastNotification('Refreshing feed', 1200, 'neutral');
+                await feedStore.refreshAllFeeds(true);
+                navigationStore.showToastNotification('Feed updated', 1300, 'accent');
+              }}
+              disabled={feedStore.isRefreshing}
+              class="w-7 h-7 rounded-full bg-[#111114] hover:bg-[#1c1c22] text-neutral-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer border-none disabled:opacity-50"
+              title="Refresh feed"
+              aria-label="Refresh feed"
+            >
+              <svg class="w-3.5 h-3.5 {feedStore.isRefreshing ? 'animate-spin' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+              </svg>
+            </button>
             <button
               onclick={() => scrollHorizontal('recommended', -1)}
               class="w-7 h-7 rounded-full bg-[#111114] hover:bg-[#1c1c22] text-neutral-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer border-none"
@@ -779,3 +940,19 @@
     </div>
   {/if}
 </div>
+
+<style>
+  @keyframes historyReveal {
+    from {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  .anim-history-in {
+    animation: historyReveal 0.14s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+</style>

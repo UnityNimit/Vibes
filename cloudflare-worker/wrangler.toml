@@ -1,0 +1,30 @@
+name = "vibes-social"
+main = "src/index.ts"
+compatibility_date = "2026-03-01"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
+[vars]
+ALLOWED_GOOGLE_CLIENT_IDS = "564338531605-0q4dmo1i3eu0afirsmbggrplbsp0ir2r.apps.googleusercontent.com,564338531605-fqiq3nq8hm24fqi2omvrikfh91q7fnva.apps.googleusercontent.com,564338531605-n3umce8r0td0vmn69a14tr8mbitvikeo.apps.googleusercontent.com,564338531605-9lqfk29h9dl2cjs4peabhbuaob2ttthr.apps.googleusercontent.com"
+PRESENCE_TTL_SECONDS = "240"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "vibes-social"
+database_id = "a975c246-6eac-4772-bb63-da8647b61504"
+
+[[durable_objects.bindings]]
+name = "USER_PRESENCE"
+class_name = "UserPresenceDO"
+
+[[durable_objects.bindings]]
+name = "JAM_ROOM"
+class_name = "JamRoomDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["UserPresenceDO", "JamRoomDO"]

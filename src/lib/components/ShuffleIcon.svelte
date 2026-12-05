@@ -41,14 +41,24 @@
     );
   }
 
+  let pathAEl: SVGPathElement | null = null;
+  let pathBEl: SVGPathElement | null = null;
   let currentPointsA = [...OFF_POINTS];
   let currentPointsB = [...OFF_POINTS];
-  let opacityB = $state<number>(0);
-  let pathA = $state<string>(toArrowPath(OFF_POINTS));
-  let pathB = $state<string>(toArrowPath(OFF_POINTS));
+  let opacityB = 0;
+  const INITIAL_PATH_A = toArrowPath(OFF_POINTS);
+  const INITIAL_PATH_B = toArrowPath(OFF_POINTS);
 
   let animId: number | null = null;
   let prevActive: boolean | null = null;
+
+  function applyShuffleDom(dA: string, dB: string, opB: number) {
+    if (pathAEl) pathAEl.setAttribute('d', dA);
+    if (pathBEl) {
+      pathBEl.setAttribute('d', dB);
+      pathBEl.setAttribute('opacity', opB > 0.01 ? opB.toFixed(3) : '0');
+    }
+  }
 
   function animateTo(targetActive: boolean) {
     if (animId !== null) {
@@ -77,17 +87,14 @@
       }
       opacityB = startOpacityB + (targetOpacityB - startOpacityB) * ease;
 
-      pathA = toArrowPath(currentPointsA);
-      pathB = toArrowPath(currentPointsB);
-
       if (t < 1) {
+        applyShuffleDom(toArrowPath(currentPointsA), toArrowPath(currentPointsB), opacityB);
         animId = requestAnimationFrame(tick);
       } else {
         currentPointsA = [...targetA];
         currentPointsB = [...targetB];
         opacityB = targetOpacityB;
-        pathA = toArrowPath(targetA);
-        pathB = toArrowPath(targetB);
+        applyShuffleDom(toArrowPath(targetA), toArrowPath(targetB), targetOpacityB);
         animId = null;
       }
     }
@@ -102,8 +109,7 @@
       currentPointsA = [...(isNowActive ? ON_POINTS_A : OFF_POINTS)];
       currentPointsB = [...(isNowActive ? ON_POINTS_B : OFF_POINTS)];
       opacityB = isNowActive ? 1 : 0;
-      pathA = toArrowPath(currentPointsA);
-      pathB = toArrowPath(currentPointsB);
+      applyShuffleDom(toArrowPath(currentPointsA), toArrowPath(currentPointsB), opacityB);
     } else if (prevActive !== isNowActive) {
       prevActive = isNowActive;
       animateTo(isNowActive);
@@ -127,7 +133,8 @@
 >
   <!-- Arrow A (curves top-left to bottom-right when active, straight when off) -->
   <path
-    d={pathA}
+    bind:this={pathAEl}
+    d={INITIAL_PATH_A}
     stroke="currentColor"
     stroke-width="2"
     stroke-linecap="round"
@@ -135,16 +142,15 @@
     class="transition-colors duration-200"
   />
 
-  <!-- Arrow B (curves bottom-left to top-right when active, fades out/in smoothly on toggle) -->
-  {#if opacityB > 0.01}
-    <path
-      d={pathB}
-      stroke="currentColor"
-      stroke-width="2"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      style="opacity: {opacityB.toFixed(3)};"
-      class="transition-colors duration-200"
-    />
-  {/if}
+  <!-- Arrow B (curves bottom-left to top-right when active, fades out/in cleanly via opacity) -->
+  <path
+    bind:this={pathBEl}
+    d={INITIAL_PATH_B}
+    stroke="currentColor"
+    stroke-width="2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    opacity={active ? 1 : 0}
+    class="transition-colors duration-200"
+  />
 </svg>

@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { navigationStore } from './navigationStore.svelte';
 import type { Song } from './types';
 
 class LikedStore {
@@ -40,9 +41,18 @@ class LikedStore {
       // Dynamically import feedStore to avoid circular module initialization
       const { feedStore } = await import('./feedStore.svelte');
       feedStore.recordLike(song, isNowLiked);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('vibes:library-changed'));
+      }
+      navigationStore.showToastNotification(
+        isNowLiked ? 'Liked' : 'Unliked',
+        1200,
+        isNowLiked ? 'accent' : 'neutral'
+      );
       return isNowLiked;
     } catch (e) {
       console.error('Failed to toggle like:', e);
+      navigationStore.showToastNotification('Like failed', 1500, 'error');
       return this.isLiked(song.id);
     }
   }

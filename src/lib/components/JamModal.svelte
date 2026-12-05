@@ -1,6 +1,7 @@
 <script lang="ts">
   import { jamStore } from '../jamStore.svelte';
   import { navigationStore } from '../navigationStore.svelte';
+  import { copyTextWithFallback } from '../clipboard';
   import JamIcon from './JamIcon.svelte';
 
   interface Props {
@@ -42,14 +43,19 @@
     }
   }
 
-  function handleCopyCode() {
+  async function handleCopyCode() {
     if (!jamStore.roomCode) return;
-    navigator.clipboard.writeText(jamStore.roomCode);
-    isCopied = true;
-    if (copyTimeout) clearTimeout(copyTimeout);
-    copyTimeout = setTimeout(() => {
-      isCopied = false;
-    }, 2000);
+    const ok = await copyTextWithFallback(jamStore.roomCode);
+    if (ok) {
+      isCopied = true;
+      if (copyTimeout) clearTimeout(copyTimeout);
+      copyTimeout = setTimeout(() => {
+        isCopied = false;
+      }, 2000);
+      navigationStore.showToastNotification(`Code ${jamStore.roomCode} copied`, 1600, 'accent');
+    } else {
+      navigationStore.showToastNotification('Could not copy code', 1500, 'error');
+    }
   }
 
   function handleLeave() {
@@ -169,7 +175,14 @@
         <div class="flex flex-col gap-2.5">
           <!-- Room Code Banner -->
           <div class="flex items-center justify-between p-3 rounded-2xl bg-white/[0.04] border border-white/10">
-            <span class="text-xl font-black font-mono tracking-[0.2em] text-white select-all">{jamStore.roomCode}</span>
+            <button
+              type="button"
+              onclick={handleCopyCode}
+              class="text-xl font-black font-mono tracking-[0.2em] text-white hover:text-accent active:scale-[0.98] transition-all cursor-pointer select-none text-left"
+              aria-label="Copy room code"
+            >
+              {jamStore.roomCode}
+            </button>
             <button
               type="button"
               onclick={handleCopyCode}

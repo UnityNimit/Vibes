@@ -1,12 +1,14 @@
+pub mod auth;
 pub mod cache;
+pub mod drive_sync;
 pub mod library;
 pub mod lyrics;
 pub mod models;
 pub mod youtube;
 
 use cache::{
-    auto_cache_song, clear_all_cache_files, delete_cache_item, download_song_async, get_cache_dir,
-    get_cached_file, get_cached_songs, get_cache_stats,
+    auto_cache_song, backfill_missing_thumbs, clear_all_cache_files, delete_cache_item,
+    download_song_async, get_cache_dir, get_cached_file, get_cached_songs, get_cache_stats,
 };
 use library::{
     create_playlist as lib_create_playlist, delete_playlist as lib_delete_playlist, get_favorites,
@@ -15,7 +17,11 @@ use library::{
     toggle_favorite, toggle_in_playlist as lib_toggle_in_playlist,
 };
 use lyrics::fetch_lyrics;
-use models::{CacheItem, CacheStats, LyricsResult, Playlist, SearchPage, Song, StreamResult};
+use models::{
+    CacheItem, CacheStats, GoogleAuthProof, GoogleAuthStatus, LyricsResult, MobileOAuthPrep,
+    Playlist, SearchPage, Song, StreamResult, SyncMergeOutcome,
+};
+use tauri::Emitter;
 use youtube::{
     get_more_similar_songs as fetch_more_similar_songs,
     get_new_releases as fetch_new_releases,
@@ -153,6 +159,16 @@ async fn download_song(app: tauri::AppHandle, song: Song) -> Result<bool, String
 #[tauri::command]
 fn get_all_cached() -> Result<Vec<CacheItem>, String> {
     get_cached_songs()
+}
+
+#[tauri::command]
+async fn backfill_cached_thumbs(app: tauri::AppHandle) -> Result<bool, String> {
+    let updated = backfill_missing_thumbs().await;
+    if updated {
+        use tauri::Emitter;
+        let _ = app.emit("cache-updated", "thumbs");
+    }
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -299,10 +315,91 @@ fn start_drag(#[allow(unused_variables)] window: tauri::Window) {
     let _ = window.start_dragging();
 }
 
+#[tauri::command]
+fn get_google_auth_status() -> GoogleAuthStatus {
+    auth::get_auth_status()
+}
+
+#[tauri::command]
+async fn google_sign_in_desktop(app: tauri::AppHandle) -> Result<GoogleAuthStatus, String> {
+    auth::sign_in_desktop(app).await
+}
+
+#[tauri::command]
+fn google_prepare_mobile_oauth(platform: String) -> Result<MobileOAuthPrep, String> {
+    auth::prepare_mobile_oauth(&platform)
+}
+
+#[tauri::command]
+async fn google_complete_mobile_oauth(
+    app: tauri::AppHandle,
+    callback_url: String,
+) -> Result<GoogleAuthStatus, String> {
+    auth::complete_mobile_oauth(app, callback_url).await
+}
+
+#[tauri::command]
+async fn google_save_android_native_auth(
+    app: tauri::AppHandle,
+    id_token: String,
+    access_token: String,
+    expires_in_secs: Option<u64>,
+    email: String,
+    name: String,
+    picture: String,
+) -> Result<GoogleAuthStatus, String> {
+    auth::save_android_native_auth(
+        app,
+        id_token,
+        access_token,
+        expires_in_secs,
+        email,
+        name,
+        picture,
+    )
+    .await
+}
+
+#[tauri::command]
+fn google_update_access_token(
+    app: tauri::AppHandle,
+    access_token: String,
+    expires_in_secs: Option<u64>,
+) -> Result<GoogleAuthStatus, String> {
+    auth::update_access_token(&app, access_token, expires_in_secs)
+}
+
+#[tauri::command]
+fn google_sign_out(app: tauri::AppHandle) -> Result<(), String> {
+    auth::clear_stored_session()?;
+    let status = auth::get_auth_status();
+    let _ = app.emit("google-auth-updated", &status);
+    Ok(())
+}
+
+#[tauri::command]
+async fn google_sync_now(
+    app: tauri::AppHandle,
+    taste_profile: serde_json::Value,
+) -> Result<SyncMergeOutcome, String> {
+    drive_sync::sync_with_drive(&app, taste_profile).await
+}
+
+#[tauri::command]
+fn get_social_api_url() -> String {
+    auth::get_social_api_url()
+}
+
+#[tauri::command]
+async fn get_google_auth_proof() -> Result<GoogleAuthProof, String> {
+    auth::get_google_auth_proof().await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_auth_session::init())
         .setup(|app| {
             if let Ok(dir) = app.path().app_data_dir() {
                 cache::init_app_dir(dir);
@@ -337,6 +434,7 @@ pub fn run() {
             trigger_auto_cache,
             download_song,
             get_all_cached,
+            backfill_cached_thumbs,
             delete_cache,
             clear_cache,
             open_cache_dir,
@@ -357,6 +455,16 @@ pub fn run() {
             is_window_maximized,
             close_window,
             start_drag,
+            get_google_auth_status,
+            google_sign_in_desktop,
+            google_prepare_mobile_oauth,
+            google_complete_mobile_oauth,
+            google_save_android_native_auth,
+            google_update_access_token,
+            google_sign_out,
+            google_sync_now,
+            get_social_api_url,
+            get_google_auth_proof,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -14,11 +14,35 @@ val tauriProperties = Properties().apply {
     }
 }
 
+val googleAuthScheme: String = run {
+    val envId = System.getenv("VIBES_GOOGLE_ANDROID_CLIENT_ID")?.trim().orEmpty()
+    val rawFileId = if (envId.isNotEmpty()) {
+        envId
+    } else {
+        val localCfgFile = file("../../../google-oauth.local.json")
+        val templateCfgFile = file("../../../google-oauth.json")
+        val cfgFile = if (localCfgFile.exists()) localCfgFile else templateCfgFile
+        if (cfgFile.exists()) {
+            val match = Regex("\"android_client_id\"\\s*:\\s*\"([^\"]*)\"").find(cfgFile.readText())
+            match?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        } else {
+            ""
+        }
+    }
+    if (rawFileId.isNotEmpty() && !rawFileId.startsWith("YOUR_") && !rawFileId.contains("PLACEHOLDER") && !rawFileId.contains("REPLACE_ME")) {
+        val prefix = rawFileId.removeSuffix(".apps.googleusercontent.com")
+        "com.googleusercontent.apps.$prefix"
+    } else {
+        "com.vibes.music.oauth"
+    }
+}
+
 android {
     compileSdk = 35
     namespace = "com.vibes.music"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "true"
+        manifestPlaceholders["googleAuthScheme"] = googleAuthScheme
         applicationId = "com.vibes.music"
         minSdk = 24
         targetSdk = 35
@@ -96,6 +120,12 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.lifecycle:lifecycle-process:2.10.0")
+    implementation("androidx.credentials:credentials:1.3.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+    implementation("com.google.android.gms:play-services-auth:21.2.0")
+    implementation("androidx.browser:browser:1.8.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")

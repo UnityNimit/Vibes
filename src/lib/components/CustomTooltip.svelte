@@ -101,12 +101,35 @@
 
   onMount(() => {
     if (isMobile()) {
-      // On Mobile (Android & iOS), disable all hover hints / tooltips entirely
-      const stripTitles = () => {
-        document.querySelectorAll('[title]').forEach(el => el.removeAttribute('title'));
+      // On Mobile (Android & iOS), strip [title] once and only inspect newly mutated nodes
+      // to prevent O(DOM) document.querySelectorAll scans during aged sessions and animations.
+      document.querySelectorAll('[title]').forEach(el => el.removeAttribute('title'));
+
+      const stripAdded = (node: Node) => {
+        if (node.nodeType !== 1) return;
+        const el = node as Element;
+        if (el.hasAttribute('title')) {
+          el.removeAttribute('title');
+        }
+        if (el.firstElementChild) {
+          el.querySelectorAll('[title]').forEach(child => child.removeAttribute('title'));
+        }
       };
-      stripTitles();
-      const observer = new MutationObserver(() => stripTitles());
+
+      const observer = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          if (m.type === 'attributes') {
+            const target = m.target as Element;
+            if (target.hasAttribute('title')) {
+              target.removeAttribute('title');
+            }
+          } else if (m.type === 'childList' && m.addedNodes.length > 0) {
+            for (const added of m.addedNodes) {
+              stripAdded(added);
+            }
+          }
+        }
+      });
       observer.observe(document.documentElement, {
         childList: true,
         subtree: true,

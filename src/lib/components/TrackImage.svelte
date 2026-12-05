@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import Logo from './Logo.svelte';
   import { getHighQualityThumbCandidates } from '../utils';
   import { networkStore } from '../networkStore.svelte';
+  import { savedStore } from '../savedStore.svelte';
 
   interface Props {
     src?: string | null;
@@ -10,6 +12,7 @@
     class?: string;
     iconClass?: string;
     highQuality?: boolean;
+    eager?: boolean;
   }
 
   let {
@@ -18,7 +21,8 @@
     alt = '',
     class: className = '',
     iconClass = 'w-4 h-4',
-    highQuality = false
+    highQuality = false,
+    eager = false
   }: Props = $props();
 
   let candidateUrls = $state<string[]>([]);
@@ -30,9 +34,11 @@
   let autoRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let retryAttempts = 0;
 
-  // Initialize or re-initialize candidate URLs when props change
+  let localThumbUrl = $derived(savedStore.getLocalThumbAssetUrl(songId, src));
+
+  // Initialize or re-initialize candidate URLs when props or saved artwork change
   $effect(() => {
-    const urls = getHighQualityThumbCandidates(src, songId, highQuality);
+    const urls = getHighQualityThumbCandidates(src, songId, highQuality, localThumbUrl);
     candidateUrls = urls;
     currentCandidateIndex = 0;
     hasError = urls.length === 0;
@@ -70,13 +76,17 @@
 
     if (immediate) {
       run();
-    } else {
-      // Exponential backoff retry: 2.5s, 5s, 10s
-      const delay = Math.min(10000, 2500 * Math.pow(1.8, Math.min(retryAttempts, 3)));
+    } else if (retryAttempts < 3) {
+      // Bounded backoff retry (2.5s, 4.5s, 8.1s) so broken thumbnails do not poll forever
+      const delay = Math.min(10000, 2500 * Math.pow(1.8, retryAttempts));
       retryAttempts++;
       autoRetryTimer = setTimeout(run, delay);
     }
   }
+
+  onDestroy(() => {
+    clearRetryTimer();
+  });
 
   function handleError() {
     if (currentCandidateIndex < candidateUrls.length - 1) {
@@ -114,7 +124,14 @@
     if (hasError || candidateUrls.length === 0) return '';
     const base = candidateUrls[currentCandidateIndex];
     if (!base) return '';
-    if (retryToken === 0 || base.startsWith('file:') || base.startsWith('blob:') || base.startsWith('asset:')) {
+    if (
+      retryToken === 0 ||
+      base.startsWith('file:') ||
+      base.startsWith('blob:') ||
+      base.startsWith('asset:') ||
+      base.startsWith('data:') ||
+      base.includes('asset.localhost')
+    ) {
       return base;
     }
     const sep = base.includes('?') ? '&' : '?';
@@ -125,7 +142,7 @@
 <div class="relative w-full h-full overflow-hidden bg-[#16171b] flex items-center justify-center select-none flex-shrink-0">
   <!-- Default Logo Art Placeholder (Shown immediately while image is loading or if failed) -->
   <div
-    class="absolute inset-0 flex items-center justify-center bg-[#16171b] text-neutral-500 transition-opacity duration-300 pointer-events-none {isLoaded ? 'opacity-0' : 'opacity-100'}"
+    class="absolute inset-0 flex items-center justify-center bg-[#16171b] text-neutral-500 {eager ? 'transition-opacity duration-200' : 'transition-opacity duration-300'} pointer-events-none {isLoaded ? 'opacity-0' : 'opacity-100'}"
   >
     <Logo class={iconClass} />
   </div>
@@ -137,8 +154,8 @@
       {alt}
       onload={handleLoad}
       onerror={handleError}
-      class="w-full h-full object-cover block transition-all duration-300 {isLoaded ? 'opacity-100' : 'opacity-0'} {isLetterboxed ? 'scale-[1.34]' : 'scale-100'} {className}"
-      loading="lazy"
+      class="w-full h-full object-cover block {eager ? 'transition-opacity duration-200' : 'transition-[opacity,transform] duration-300'} {isLoaded ? 'opacity-100' : 'opacity-0'} {isLetterboxed ? 'scale-[1.34]' : 'scale-100'} {className}"
+      loading={eager ? 'eager' : 'lazy'}
       decoding="async"
     />
   {/if}

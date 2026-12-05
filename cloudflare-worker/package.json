@@ -1,0 +1,19 @@
+{
+  "name": "vibes-social-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "node -e \"import('esbuild').then(async e => { await e.build({ entryPoints: ['test/social.test.ts'], bundle: true, platform: 'node', format: 'esm', outfile: '.test-bundle.mjs' }); })\" && node --test .test-bundle.mjs",
+    "db:init:local": "wrangler d1 execute vibes-social --local --file=./schema.sql",
+    "db:init:remote": "wrangler d1 execute vibes-social --remote --file=./schema.sql"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250503.0",
+    "typescript": "^5.8.3",
+    "wrangler": "^4.14.0"
+  }
+}

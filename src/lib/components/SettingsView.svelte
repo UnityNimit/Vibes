@@ -2,11 +2,59 @@
   import { invoke } from '@tauri-apps/api/core';
   import { settings, THEMES } from '../settings.svelte';
   import { savedStore } from '../savedStore.svelte';
+  import { googleAuthStore } from '../googleAuthStore.svelte';
+  import { socialStore } from '../socialStore.svelte';
+  import { navigationStore } from '../navigationStore.svelte';
+  import { tasteProfile } from '../recommendation/tasteProfile.svelte';
   import type { CacheStats } from '../types';
   import SquishSwitch from './SquishSwitch.svelte';
 
+  interface BgPermStatus {
+    isAndroid: boolean;
+    notificationsGranted: boolean;
+    batteryUnrestricted: boolean;
+    manufacturer: string;
+    needsOemAutostartHint: boolean;
+  }
+
   let stats = $state<CacheStats>({ total_songs: 0, total_size_mb: 0 });
   let isClearing = $state(false);
+  let avatarFailed = $state(false);
+  let bgPermStatus = $state<BgPermStatus | null>(null);
+
+  function refreshBgPermissionStatus() {
+    if (typeof window === 'undefined') return;
+    const bridge = (window as any).AndroidMediaNotification;
+    if (!bridge?.getBackgroundPermissionStatus) return;
+    try {
+      const raw = bridge.getBackgroundPermissionStatus();
+      if (raw) {
+        bgPermStatus = JSON.parse(raw) as BgPermStatus;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  $effect(() => {
+    refreshBgPermissionStatus();
+    if (typeof window === 'undefined') return;
+    (window as any).__onAndroidPermissionChange = () => {
+      refreshBgPermissionStatus();
+    };
+    const onVis = () => {
+      if (document.visibilityState === 'visible') refreshBgPermissionStatus();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  });
+
+  $effect(() => {
+    void googleAuthStore.status.user?.picture;
+    avatarFailed = false;
+  });
 
   async function loadStats() {
     try {
@@ -23,9 +71,22 @@
 
   async function openFolder() {
     try {
+      const bridge = typeof window !== 'undefined' ? (window as any).AndroidMediaNotification : null;
+      if (bridge?.openOfflineStorageFolder) {
+        const opened = Boolean(bridge.openOfflineStorageFolder());
+        if (opened) {
+          navigationStore.showToastNotification('Opened Offline Storage', 1300, 'accent');
+          return;
+        }
+        navigationStore.recordTab('saved');
+        navigationStore.showToastNotification('Opened Downloads library', 1500, 'neutral');
+        return;
+      }
       await invoke('open_cache_dir');
+      navigationStore.showToastNotification('Opened folder', 1200, 'neutral');
     } catch (e) {
       console.error(e);
+      navigationStore.showToastNotification('Unavailable', 1500, 'error');
     }
   }
 
@@ -34,8 +95,10 @@
     try {
       await invoke('clear_cache');
       await Promise.all([loadStats(), savedStore.refresh()]);
+      navigationStore.showToastNotification('Downloads cleared', 1500, 'neutral');
     } catch (e) {
       console.error(e);
+      navigationStore.showToastNotification('Clear failed', 1500, 'error');
     } finally {
       isClearing = false;
     }
@@ -45,6 +108,127 @@
 <div class="flex-1 h-full overflow-y-auto px-3 sm:px-6 pt-2 sm:pt-3 pb-28 flex flex-col gap-4 select-none font-sans w-full bg-black">
   <!-- Settings List (Unboxed, Container-Free, No Partition Lines, Direct on Pitch-Black Canvas) -->
   <div class="flex flex-col gap-1 w-full">
+    <!-- Setting Row: Google Account (1-Tap Sign In & Cloud Sync) -->
+    {#if googleAuthStore.status.signed_in && googleAuthStore.status.user}
+      {@const user = googleAuthStore.status.user}
+      <div class="py-2.5 min-h-10 flex items-center justify-between gap-4 w-full">
+        <div class="flex items-center gap-3 min-w-0">
+          {#if user.picture && !avatarFailed}
+            <img
+              src={user.picture}
+              alt={user.name || user.email}
+              referrerpolicy="no-referrer"
+              onerror={() => (avatarFailed = true)}
+              class="w-8 h-8 rounded-full object-cover bg-white/10 shrink-0"
+            />
+          {:else}
+            <div class="w-8 h-8 rounded-full bg-white/10 text-white text-xs font-semibold flex items-center justify-center shrink-0 uppercase">
+              {(user.name || user.email || 'V').slice(0, 1)}
+            </div>
+          {/if}
+
+          <div class="flex flex-col gap-0.5 min-w-0">
+            <span class="text-sm font-medium text-white truncate">
+              {user.name || user.email}
+            </span>
+            <span class="text-xs truncate {googleAuthStore.status.needs_reauth ? 'text-amber-400' : 'text-neutral-500'}">
+              {#if googleAuthStore.isSyncing}
+                Syncing…
+              {:else if googleAuthStore.status.needs_reauth}
+                Tap sync to reconnect
+              {:else}
+                {user.email} · {googleAuthStore.formatLastSynced(googleAuthStore.status.last_synced_at)}
+              {/if}
+            </span>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onclick={() => googleAuthStore.syncNow(false)}
+            disabled={googleAuthStore.isSyncing}
+            class="w-8 h-8 rounded-lg {googleAuthStore.status.needs_reauth ? 'bg-amber-500/15 text-amber-300 hover:bg-amber-500/25' : 'bg-white/5 hover:bg-white/10 text-neutral-300 hover:text-white'} flex items-center justify-center transition-colors cursor-pointer active:scale-95 disabled:opacity-50"
+            title={googleAuthStore.status.needs_reauth ? 'Reconnect & sync' : 'Sync now'}
+            aria-label="Sync now"
+          >
+            <svg class="w-4 h-4 {googleAuthStore.isSyncing ? 'animate-spin' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            onclick={() => googleAuthStore.signOut()}
+            class="w-8 h-8 rounded-lg bg-white/5 hover:bg-red-500/15 text-neutral-400 hover:text-red-300 flex items-center justify-center transition-colors cursor-pointer active:scale-95"
+            title="Sign out"
+            aria-label="Sign out"
+          >
+            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    {:else}
+      <div class="py-2.5 min-h-10 flex items-center justify-between gap-4 w-full">
+        <div class="flex flex-col gap-0.5 min-w-0">
+          <span class="text-sm font-medium text-white">Google Account</span>
+          <span class="text-xs truncate {googleAuthStore.lastError ? 'text-red-400' : 'text-neutral-500'}">
+            {googleAuthStore.lastError || (!googleAuthStore.status.is_configured ? 'Add OAuth Client IDs to enable sync' : 'Sync likes, playlists & taste')}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onclick={() => googleAuthStore.signIn()}
+          disabled={googleAuthStore.isSigningIn}
+          class="h-8 px-3.5 rounded-full bg-white text-black hover:bg-neutral-200 text-xs font-medium flex items-center gap-2 transition-all cursor-pointer active:scale-95 shrink-0 disabled:opacity-60"
+          aria-label="Continue with Google"
+        >
+          {#if googleAuthStore.isSigningIn}
+            <div class="w-3.5 h-3.5 border-2 border-black/70 border-t-transparent rounded-full animate-spin"></div>
+            <span>Signing in…</span>
+          {:else}
+            <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
+              <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
+              <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
+              <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
+            </svg>
+            <span>Sign in</span>
+          {/if}
+        </button>
+      </div>
+    {/if}
+
+    <!-- Setting Row: Share Listening Activity with Jam Friends -->
+    <div class="py-2.5 min-h-10 flex items-center justify-between gap-6 w-full">
+      <div class="flex flex-col gap-0.5 min-w-0">
+        <span class="text-sm font-medium text-white">Share Listening Status</span>
+        <span class="text-xs text-neutral-500">Show current track to Jam friends</span>
+      </div>
+
+      <SquishSwitch
+        checked={socialStore.shareListeningLocal}
+        onChange={(val) => {
+          void socialStore.setShareListening(val);
+          navigationStore.showToastNotification(
+            val ? 'Listening status shared' : 'Listening status hidden',
+            1300,
+            val ? 'accent' : 'neutral'
+          );
+        }}
+        ariaLabel="Toggle sharing listening status with friends"
+        width={50}
+        height={26}
+        radius={13}
+        speed={55}
+        stretch={40}
+        hoverScale={1.04}
+      />
+    </div>
+
     <!-- Setting Row: Accent Theme -->
     <div class="py-2.5 min-h-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4 w-full">
       <span class="text-sm font-medium text-white">Accent Theme</span>
@@ -54,7 +238,10 @@
         {#each THEMES as theme}
           <button
             type="button"
-            onclick={() => settings.setAccentTheme(theme.id)}
+            onclick={() => {
+              settings.setAccentTheme(theme.id);
+              navigationStore.showToastNotification(`Theme • ${theme.name}`, 1200, 'accent');
+            }}
             class="w-7 h-7 rounded-full flex items-center justify-center transition-all duration-150 cursor-pointer hover:scale-110 active:scale-95 {settings.accentTheme === theme.id ? 'ring-2 ring-white ring-offset-2 ring-offset-black scale-105 shadow-sm' : 'opacity-70 hover:opacity-100'}"
             style="background-color: {theme.bg};"
             title={theme.name}
@@ -70,13 +257,112 @@
       </div>
     </div>
 
+    <!-- Setting Row: Android Background Playback & Battery Protection -->
+    {#if bgPermStatus?.isAndroid}
+      {@const allGranted = bgPermStatus.notificationsGranted && bgPermStatus.batteryUnrestricted}
+      <div class="py-2.5 min-h-10 flex items-center justify-between gap-4 w-full">
+        <div class="flex flex-col gap-0.5 min-w-0">
+          <span class="text-sm font-medium text-white">Background Playback</span>
+          <span class="text-xs truncate {allGranted ? 'text-neutral-500' : 'text-amber-400'}">
+            {#if !bgPermStatus.notificationsGranted}
+              Allow notifications for background playback & Jam invites
+            {:else if !bgPermStatus.batteryUnrestricted}
+              Battery optimization can stop audio · Tap Allow
+            {:else if bgPermStatus.needsOemAutostartHint}
+              Protected · Tap OEM setup if {bgPermStatus.manufacturer} pauses audio
+            {:else}
+              Unrestricted background & notifications active
+            {/if}
+          </span>
+        </div>
+
+        <div class="flex items-center gap-2 shrink-0">
+          {#if !allGranted}
+            <button
+              type="button"
+              onclick={() => (window as any).AndroidMediaNotification?.requestAllBackgroundPermissions?.()}
+              class="h-8 px-3.5 rounded-full bg-white text-black hover:bg-neutral-200 text-xs font-medium transition-all cursor-pointer active:scale-95 shrink-0"
+            >
+              Allow
+            </button>
+          {:else}
+            <button
+              type="button"
+              onclick={() => (window as any).AndroidMediaNotification?.openOemBackgroundSettings?.()}
+              class="h-8 px-3 rounded-full bg-white/5 hover:bg-white/10 text-xs font-medium text-neutral-300 hover:text-white transition-all cursor-pointer active:scale-95 shrink-0"
+            >
+              {bgPermStatus.needsOemAutostartHint ? 'OEM setup' : 'Settings'}
+            </button>
+          {/if}
+        </div>
+      </div>
+    {/if}
+
+    <!-- Setting Row: History & Listening Stats -->
+    <button
+      type="button"
+      onclick={() => navigationStore.recordTab('history')}
+      class="py-2.5 min-h-10 flex items-center justify-between gap-6 w-full text-left group cursor-pointer active:opacity-80 transition-opacity"
+    >
+      <div class="flex flex-col gap-0.5">
+        <span class="text-sm font-medium text-white group-hover:text-accent transition-colors">History</span>
+        <span class="text-xs text-neutral-500">
+          {#if tasteProfile.history.length > 0}
+            Usage time graph &amp; last {Math.min(100, tasteProfile.history.length)} played songs
+          {:else}
+            Usage time graph &amp; recently played songs
+          {/if}
+        </span>
+      </div>
+
+      <span class="w-8 h-8 rounded-lg bg-white/5 group-hover:bg-white/10 text-neutral-400 group-hover:text-white flex items-center justify-center transition-colors shrink-0">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="9 18 15 12 9 6"></polyline>
+        </svg>
+      </span>
+    </button>
+
+    <!-- Setting Row: Experimental Mobile UI -->
+    <div class="py-2.5 min-h-10 flex items-center justify-between gap-6 w-full">
+      <div class="flex flex-col gap-0.5 min-w-0">
+        <span class="text-sm font-medium text-white">Experimental UI</span>
+        <span class="text-xs text-neutral-500">Bottom bar & unified library on mobile</span>
+      </div>
+
+      <SquishSwitch
+        checked={settings.experimentalUi}
+        onChange={(val) => {
+          settings.setExperimentalUi(val);
+          navigationStore.showToastNotification(
+            val ? 'Experimental UI on' : 'Experimental UI off',
+            1300,
+            val ? 'accent' : 'neutral'
+          );
+        }}
+        ariaLabel="Toggle experimental mobile UI"
+        width={50}
+        height={26}
+        radius={13}
+        speed={55}
+        stretch={40}
+        hoverScale={1.04}
+      />
+    </div>
+
     <!-- Setting Row: Auto-Save -->
     <div class="py-2.5 min-h-10 flex items-center justify-between gap-6 w-full">
       <span class="text-sm font-medium text-white">Auto-Save Tracks</span>
 
       <SquishSwitch
         checked={settings.autoSave}
-        onChange={(val) => settings.setAutoSave(val)}
+        onChange={(val) => {
+          settings.setAutoSave(val);
+          navigationStore.showToastNotification(
+            val ? 'Auto-save on' : 'Auto-save off',
+            1300,
+            val ? 'accent' : 'neutral'
+          );
+        }}
         ariaLabel="Toggle auto-save tracks"
         width={50}
         height={26}

@@ -14,3 +14,11 @@ vite.config.ts.timestamp-*
 *.apk
 *.exe
 *.ipa
+
+# Google OAuth raw credentials & local active config
+/oauth-credentials/
+src-tauri/google-oauth.local.json
+client_secret_*.json
+client_*.apps.googleusercontent.com.plist
+cloudflare-worker/.wrangler/
+cloudflare-worker/dist/

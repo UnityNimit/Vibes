@@ -37,12 +37,10 @@ class SongContextMenuStore {
   }
 
   async createPlaylist(): Promise<void> {
-    const name = this.newPlaylistName.trim();
-    if (!name || !this.song) return;
-    const pl = await playlistStore.create(name);
-    if (pl && this.song) {
-      await playlistStore.toggleSong(pl.id, this.song);
-    }
+    if (!this.song) return;
+    const pl = await playlistStore.create(this.newPlaylistName);
+    if (!pl) return;
+    await playlistStore.toggleSong(pl.id, this.song);
     this.newPlaylistName = '';
     this.isCreating = false;
   }
@@ -58,14 +56,14 @@ class SongContextMenuStore {
   addToQueue() {
     if (!this.song) return;
     player.addToUserQueue(this.song);
-    navigationStore.showToastNotification('Added to queue');
+    navigationStore.showToastNotification('Added to queue', 1400, 'accent');
     this.close();
   }
 
   playNext() {
     if (!this.song) return;
     player.playNext(this.song);
-    navigationStore.showToastNotification('Playing next');
+    navigationStore.showToastNotification('Playing next', 1400, 'accent');
     this.close();
   }
 

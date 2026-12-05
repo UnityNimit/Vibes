@@ -5,10 +5,11 @@
   import Logo from './Logo.svelte';
 
   interface Props {
-    currentTab?: 'search' | 'liked' | 'saved' | 'playlists' | 'jam' | 'settings' | 'now_playing';
+    currentTab?: 'search' | 'liked' | 'saved' | 'playlists' | 'jam' | 'settings' | 'history' | 'now_playing';
+    onGoHome?: () => void;
   }
 
-  let { currentTab = 'search' }: Props = $props();
+  let { currentTab = 'search', onGoHome }: Props = $props();
 
   let isMaximized = $state(false);
   let isMobilePlatform = $state(false);
@@ -18,8 +19,9 @@
     liked: 'Liked Songs',
     saved: 'Saved',
     playlists: 'Playlists',
-    jam: '',
+    jam: 'Jamming',
     settings: 'Settings',
+    history: 'History',
     now_playing: 'Now Playing'
   };
 
@@ -58,6 +60,15 @@
     }
   }
 
+  function handleHeaderDblClick(e: MouseEvent) {
+    if ((e.target as HTMLElement).closest('button')) return;
+    toggleMaximize();
+  }
+
+  function handleLogoClick() {
+    onGoHome?.();
+  }
+
   async function toggleMaximize() {
     try {
       isMaximized = await invoke<boolean>('toggle_maximize_window');
@@ -81,12 +92,21 @@
 <header
   data-tauri-drag-region
   onmousedown={handleMouseDown}
-  ondblclick={toggleMaximize}
+  ondblclick={handleHeaderDblClick}
   class="h-12 sm:h-16 w-full bg-black border-none flex items-center justify-between select-none z-50 flex-shrink-0 cursor-default relative"
 >
   <!-- Left: Centered Logo precisely aligned with sidebar icon column (w-12 on mobile, w-16 on desktop) -->
-  <div data-tauri-drag-region class="w-12 sm:w-16 h-full flex items-center justify-center pointer-events-none flex-shrink-0">
-    <Logo class="w-6 h-6 sm:w-7 sm:h-7 text-white" />
+  <div data-tauri-drag-region class="w-12 sm:w-16 h-full flex items-center justify-center flex-shrink-0">
+    <button
+      type="button"
+      onclick={handleLogoClick}
+      data-tauri-drag-region="false"
+      class="w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-white hover:opacity-80 active:scale-95 transition-all duration-150 cursor-pointer bg-transparent border-none"
+      title="Home"
+      aria-label="Go to Home"
+    >
+      <Logo class="w-6 h-6 sm:w-7 sm:h-7 pointer-events-none" />
+    </button>
   </div>
 
   <!-- Dynamic Active Tab Title (Aligned with page content left margin: x = 60px on mobile, x = 88px on desktop) -->

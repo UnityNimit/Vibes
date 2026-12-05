@@ -1,21 +1,84 @@
 <script lang="ts">
   import { jamStore } from '../jamStore.svelte';
   import { player } from '../player.svelte';
+  import { navigationStore } from '../navigationStore.svelte';
+  import { googleAuthStore } from '../googleAuthStore.svelte';
+  import { socialStore } from '../socialStore.svelte';
+  import { copyTextWithFallback } from '../clipboard';
+  import type { FriendItem } from '../types';
   import TrackImage from './TrackImage.svelte';
   import PlayingEqualizer from './PlayingEqualizer.svelte';
   import JamIcon from './JamIcon.svelte';
+  import SquishSwitch from './SquishSwitch.svelte';
 
   let joinCodeInput = $state<string>('');
+  let friendInput = $state<string>('');
+  let serverUrlInput = $state<string>('');
   let isCopied = $state<boolean>(false);
   let isHosting = $state<boolean>(false);
   let isJoining = $state<boolean>(false);
+  let showAddFriend = $state<boolean>(false);
+  let isSubmittingFriend = $state<boolean>(false);
+  let isConnectingServer = $state<boolean>(false);
+  let confirmRemoveSub = $state<string | null>(null);
   let copyTimeout: ReturnType<typeof setTimeout> | null = null;
+  let confirmRemoveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  let isSelfOnline = $derived(socialStore.connectionState === 'connected');
+  let isSelfGhostMode = $derived(!(socialStore.profile?.shareListening ?? socialStore.shareListeningLocal));
+
+  let sortedFriends = $derived.by(() => {
+    const rank = (f: FriendItem) => {
+      if (f.presence.isPlaying) return 0;
+      if (f.presence.song || f.presence.jamCode) return 1;
+      if (f.presence.online) return 2;
+      return 3;
+    };
+    return [...socialStore.friends].sort((a, b) => {
+      const rDiff = rank(a) - rank(b);
+      if (rDiff !== 0) return rDiff;
+      const tDiff = (b.presence.updatedAt || 0) - (a.presence.updatedAt || 0);
+      if (tDiff !== 0) return tDiff;
+      return (a.displayName || '').localeCompare(b.displayName || '');
+    });
+  });
+
+  async function copyRoomCodeWithToast() {
+    if (!jamStore.roomCode) return;
+    const ok = await copyTextWithFallback(jamStore.roomCode);
+    if (ok) {
+      isCopied = true;
+      if (copyTimeout) clearTimeout(copyTimeout);
+      copyTimeout = setTimeout(() => {
+        isCopied = false;
+      }, 2000);
+      navigationStore.showToastNotification(`Code ${jamStore.roomCode} copied`, 1600, 'accent');
+    } else {
+      navigationStore.showToastNotification('Could not copy code', 1500, 'error');
+    }
+  }
+
+  async function copyFriendCodeWithToast() {
+    const code = socialStore.profile?.friendCode;
+    if (!code) return;
+    const ok = await copyTextWithFallback(code);
+    if (ok) {
+      navigationStore.showToastNotification(`Friend code #${code} copied`, 1600, 'accent');
+    } else {
+      navigationStore.showToastNotification('Could not copy friend code', 1500, 'error');
+    }
+  }
 
   async function handleStartHost() {
     if (isHosting) return;
     isHosting = true;
     try {
-      await jamStore.hostJam();
+      const code = await jamStore.hostJam();
+      if (code) {
+        navigationStore.showToastNotification(`Jam started • ${code}`, 1500, 'accent');
+      } else {
+        navigationStore.showToastNotification('Host failed', 1600, 'error');
+      }
     } finally {
       isHosting = false;
     }
@@ -29,6 +92,9 @@
       const success = await jamStore.joinJam(code);
       if (success) {
         joinCodeInput = '';
+        navigationStore.showToastNotification('Joined Jam', 1400, 'accent');
+      } else {
+        navigationStore.showToastNotification(jamStore.errorMessage || 'Room not found', 1800, 'error');
       }
     } finally {
       isJoining = false;
@@ -39,20 +105,88 @@
     if (!jamStore.roomCode) return;
     navigator.clipboard.writeText(jamStore.roomCode);
     isCopied = true;
+    navigationStore.showToastNotification('Code copied', 1300, 'accent');
     if (copyTimeout) clearTimeout(copyTimeout);
     copyTimeout = setTimeout(() => {
       isCopied = false;
     }, 2000);
   }
 
+  function handleCopyFriendCode() {
+    const code = socialStore.profile?.friendCode;
+    if (!code) return;
+    navigator.clipboard.writeText(code);
+    navigationStore.showToastNotification(`Friend code ${code} copied`, 1400, 'accent');
+  }
+
   function handleLeave() {
     jamStore.leaveJam();
+    navigationStore.showToastNotification('Left Jam', 1300, 'neutral');
+  }
+
+  async function handleSendFriendRequest() {
+    if (!friendInput.trim() || isSubmittingFriend) return;
+    isSubmittingFriend = true;
+    try {
+      const res = await socialStore.sendFriendRequest(friendInput);
+      navigationStore.showToastNotification(res.message, 1700, res.ok ? 'accent' : 'error');
+      if (res.ok) {
+        friendInput = '';
+        showAddFriend = false;
+      }
+    } finally {
+      isSubmittingFriend = false;
+    }
+  }
+
+  async function handleSaveServerUrl() {
+    if (!serverUrlInput.trim() || isConnectingServer) return;
+    isConnectingServer = true;
+    try {
+      const ok = await socialStore.setEndpointUrl(serverUrlInput);
+      if (ok) {
+        serverUrlInput = '';
+        showAddFriend = false;
+      }
+    } finally {
+      isConnectingServer = false;
+    }
+  }
+
+  function formatPresenceSubtitle(f: FriendItem): string {
+    if (f.presence.ghostMode) {
+      return 'Ghost mode';
+    }
+    if (f.presence.song) {
+      return `${f.presence.song.title} · ${f.presence.song.artist}`;
+    }
+    if (f.presence.jamCode) {
+      return 'Hosting a Jam';
+    }
+    if (f.presence.online) {
+      return 'Online';
+    }
+    return 'Offline';
+  }
+
+  function handleRemoveFriendTap(sub: string) {
+    if (confirmRemoveSub === sub) {
+      if (confirmRemoveTimer) clearTimeout(confirmRemoveTimer);
+      confirmRemoveSub = null;
+      void socialStore.removeFriend(sub);
+      return;
+    }
+    confirmRemoveSub = sub;
+    if (confirmRemoveTimer) clearTimeout(confirmRemoveTimer);
+    confirmRemoveTimer = setTimeout(() => {
+      confirmRemoveSub = null;
+    }, 3000);
   }
 </script>
 
 <div class="flex-1 h-full overflow-y-auto px-3 sm:px-6 pt-2 sm:pt-3 pb-28 flex flex-col gap-4 select-none font-sans bg-black w-full smooth-scroll-container">
   {#if jamStore.status === 'connecting'}
-    <!-- Connecting State: Ultra-Minimalist Spin Pulse & Cancel Only -->
+    <!-- Connecting State -->
     <div class="flex-1 flex flex-col items-center justify-center min-h-[260px] sm:min-h-[300px] gap-5 sm:gap-6 my-auto">
       <div class="relative w-14 h-14 sm:w-16 sm:h-16 flex items-center justify-center">
         <div class="absolute inset-0 rounded-full border-2 border-accent/20 animate-ping"></div>
@@ -70,7 +204,7 @@
       </button>
     </div>
   {:else if jamStore.status === 'error'}
-    <!-- Error State: Minimal Alert Icon & Dismiss Button Only -->
+    <!-- Error State -->
     <div class="flex-1 flex flex-col items-center justify-center min-h-[260px] sm:min-h-[300px] gap-4 sm:gap-5 my-auto">
       <div class="w-12 h-12 sm:w-14 sm:h-14 rounded-xl sm:rounded-2xl bg-red-500/10 border border-red-500/20 text-red-400 flex items-center justify-center">
         <svg class="w-6 h-6 sm:w-7 sm:h-7" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -88,181 +222,483 @@
         </svg>
       </button>
     </div>
-  {:else if jamStore.status === 'connected'}
-    <!-- Connected State: Ultra-Minimalist Hub (Zero Text Labels/Descriptions) -->
-    <div class="flex flex-col gap-3 sm:gap-4 w-full max-w-xl mx-auto my-auto py-2 sm:py-4">
-      <!-- Top Bar: Live Dot + Peer Count on Left, Disconnect on Right -->
-      <div class="flex items-center justify-between w-full">
-        <div class="flex items-center gap-2 px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-full bg-white/[0.03] border border-white/5 text-xs font-mono">
-          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-          <span class="text-white font-semibold">{jamStore.peerCount}</span>
-        </div>
+  {:else}
+    <!-- Unified Minimalist Jam + Persistent Friends View -->
+    <div class="flex flex-col gap-4 w-full max-w-xl mx-auto pb-4">
+      {#if jamStore.status === 'connected'}
+        <!-- Connected Jam Room (Clean Unboxed Surface) -->
+        <div class="w-full pt-1">
+          <div class="w-full rounded-2xl bg-[#0e0e11] px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col gap-3.5">
+            <!-- Header: Green Dot + Count + Code on Left, Leave Button on Right -->
+            <div class="flex items-center justify-between gap-3 w-full">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="inline-flex items-center gap-1.5 text-xs font-mono font-semibold text-emerald-400 tabular-nums shrink-0">
+                  <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                  <span>{jamStore.peerCount}</span>
+                </div>
 
-        <button
-          type="button"
-          onclick={handleLeave}
-          class="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-red-500/10 hover:bg-red-500/20 active:scale-95 text-red-400 flex items-center justify-center transition-all cursor-pointer"
-          aria-label="Disconnect"
-        >
-          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
-          </svg>
-        </button>
-      </div>
+                <span class="w-px h-4 bg-white/10 shrink-0"></span>
 
-      <!-- Room Code Banner: Monospace Code & Copy Button Only -->
-      <div class="p-4 sm:p-8 rounded-2xl sm:rounded-3xl bg-white/[0.02] border border-white/5 flex items-center justify-between gap-3 sm:gap-4 w-full">
-        <span class="text-2xl sm:text-4xl md:text-5xl font-black font-mono tracking-[0.2em] sm:tracking-[0.3em] text-white select-all">
-          {jamStore.roomCode}
-        </span>
-
-        <button
-          type="button"
-          onclick={handleCopyCode}
-          class="w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-white/5 hover:bg-white/10 active:scale-95 text-white flex items-center justify-center transition-all cursor-pointer flex-shrink-0"
-          aria-label="Copy"
-        >
-          {#if isCopied}
-            <svg class="w-4 h-4 sm:w-5 sm:h-5 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
-            </svg>
-          {:else}
-            <svg class="w-4 h-4 sm:w-5 sm:h-5 text-neutral-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-            </svg>
-          {/if}
-        </button>
-      </div>
-
-      <!-- Synced Track Display (No "Now Jamming" header label) -->
-      {#if player.currentSong}
-        <div class="p-3 sm:p-4 rounded-xl sm:rounded-2xl bg-white/[0.02] border border-white/5 flex items-center justify-between gap-3 sm:gap-3.5 w-full">
-          <div class="flex items-center gap-3 min-w-0">
-            <div class="w-11 h-11 sm:w-14 sm:h-14 rounded-lg sm:rounded-xl overflow-hidden bg-neutral-900 flex-shrink-0 relative">
-              <TrackImage src={player.currentSong.thumb} alt={player.currentSong.title} class="w-full h-full object-cover" />
-            </div>
-            <div class="flex flex-col min-w-0">
-              <div class="flex items-center gap-2">
-                {#if player.isPlaying}
-                  <PlayingEqualizer isPlaying={player.isPlaying} />
-                {/if}
-                <h4 class="text-xs sm:text-sm font-semibold text-white truncate">{player.currentSong.title}</h4>
+                <button
+                  type="button"
+                  onclick={copyRoomCodeWithToast}
+                  class="inline-flex items-center gap-2 min-w-0 text-left group cursor-pointer active:scale-[0.98] transition-all select-none"
+                  aria-label="Copy room code"
+                  title="Copy room code"
+                >
+                  <span class="text-xl sm:text-2xl font-black font-mono tracking-[0.2em] text-white group-hover:text-accent transition-colors truncate">
+                    {jamStore.roomCode}
+                  </span>
+                  {#if isCopied}
+                    <svg class="w-4 h-4 text-emerald-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+                    </svg>
+                  {:else}
+                    <svg class="w-3.5 h-3.5 text-neutral-500 group-hover:text-white transition-colors shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                    </svg>
+                  {/if}
+                </button>
               </div>
-              <p class="text-[11px] text-neutral-400 truncate mt-0.5">{player.currentSong.artist}</p>
+
+              <button
+                type="button"
+                onclick={handleLeave}
+                class="w-8 h-8 rounded-full bg-white/[0.06] hover:bg-red-500/20 active:scale-95 text-neutral-400 hover:text-red-400 flex items-center justify-center transition-all cursor-pointer shrink-0"
+                aria-label="Disconnect"
+                title="Leave Jam"
+              >
+                <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
             </div>
-          </div>
 
-          {#if player.currentSong.duration}
-            <span class="text-xs font-mono text-neutral-500 flex-shrink-0">
-              {player.currentSong.duration}
-            </span>
-          {/if}
+            {#if player.currentSong}
+              <div class="flex items-center justify-between gap-3 w-full pt-0.5">
+                <div class="flex items-center gap-3 min-w-0">
+                  <div class="w-11 h-11 rounded-xl overflow-hidden bg-neutral-900 flex-shrink-0">
+                    <TrackImage src={player.currentSong.thumb} songId={player.currentSong.id} alt={player.currentSong.title} class="w-full h-full object-cover" />
+                  </div>
+                  <div class="flex flex-col min-w-0">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      {#if player.isPlaying}
+                        <PlayingEqualizer isPlaying={player.isPlaying} />
+                      {/if}
+                      <h4 class="text-xs sm:text-sm font-semibold text-white truncate">{player.currentSong.title}</h4>
+                    </div>
+                    <p class="text-[11px] text-neutral-400 truncate mt-0.5">{player.currentSong.artist}</p>
+                  </div>
+                </div>
+
+                {#if player.currentSong.duration}
+                  <span class="text-xs font-mono text-neutral-500 flex-shrink-0 tabular-nums">
+                    {player.currentSong.duration}
+                  </span>
+                {/if}
+              </div>
+            {/if}
+
+            {#if jamStore.role === 'host'}
+              <div class="flex items-center justify-between gap-4 w-full pt-1 border-t border-white/[0.05]">
+                <div class="flex flex-col gap-0.5 min-w-0">
+                  <span class="text-xs sm:text-[13px] font-medium text-white">Allow participant controls</span>
+                  <span class="text-[11px] text-neutral-500">Let members play, pause &amp; skip tracks</span>
+                </div>
+                <SquishSwitch
+                  checked={jamStore.allowGuestControls}
+                  onChange={() => {
+                    void jamStore.toggleGuestControls();
+                  }}
+                  ariaLabel="Allow participant controls"
+                  width={50}
+                  height={26}
+                  radius={13}
+                  speed={55}
+                  stretch={40}
+                  hoverScale={1.04}
+                />
+              </div>
+            {/if}
+
+            {#if jamStore.members.length > 0}
+              <div class="flex items-center flex-wrap gap-1.5 w-full pt-0.5">
+                {#each jamStore.members as m}
+                  <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.05]">
+                    {#if m.picture}
+                      <img
+                        src={m.picture}
+                        alt={m.name}
+                        referrerpolicy="no-referrer"
+                        class="w-4 h-4 rounded-full object-cover bg-white/10 shrink-0"
+                      />
+                    {:else}
+                      <div class="w-4 h-4 rounded-full bg-white/10 text-neutral-300 flex items-center justify-center shrink-0 text-[9px] font-semibold uppercase">
+                        {(m.name || 'V').slice(0, 1)}
+                      </div>
+                    {/if}
+                    <span class="text-[11px] font-medium text-neutral-200 max-w-[110px] truncate">{m.name}</span>
+                    {#if m.isHost}
+                      <svg class="w-2.5 h-2.5 text-accent shrink-0" fill="currentColor" viewBox="0 0 24 24">
+                        <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
+                      </svg>
+                    {/if}
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
         </div>
-      {/if}
+      {:else}
+        <!-- Top Search-Style Code Entry + Compact Start Button -->
+        <div class="sticky top-0 z-20 bg-black pt-1 pb-2 -mx-1 px-1">
+        <div class="flex items-center gap-2 w-full">
+          <form
+            onsubmit={(e) => { e.preventDefault(); handleJoin(); }}
+            class="relative flex-1 h-10"
+          >
+            <div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-neutral-500">
+              <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
+              </svg>
+            </div>
+            <input
+              type="text"
+              maxlength="8"
+              bind:value={joinCodeInput}
+              oninput={() => { joinCodeInput = joinCodeInput.toUpperCase(); }}
+              placeholder="Enter jam code"
+              autocapitalize="characters"
+              autocorrect="off"
+              spellcheck="false"
+              class="w-full h-10 bg-[#0e0e11] text-white pl-10 pr-10 rounded-xl border-none outline-none focus:outline-none focus:ring-0 focus:border-none focus-visible:outline-none transition-colors placeholder:text-neutral-500 placeholder:font-sans placeholder:tracking-normal placeholder:normal-case shadow-none {joinCodeInput.trim() ? 'font-mono text-xs sm:text-sm uppercase tracking-[0.2em]' : 'font-sans text-xs sm:text-sm'}"
+            />
+            {#if joinCodeInput.trim()}
+              <button
+                type="submit"
+                disabled={isJoining}
+                class="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg bg-white text-black hover:bg-neutral-200 active:scale-95 disabled:opacity-40 flex items-center justify-center transition-all cursor-pointer"
+                aria-label="Join Jam"
+              >
+                {#if isJoining}
+                  <div class="w-3.5 h-3.5 border-2 border-black border-t-transparent rounded-full animate-spin"></div>
+                {:else}
+                  <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
+                  </svg>
+                {/if}
+              </button>
+            {/if}
+          </form>
 
-      <!-- Host Controls: Tune Icon & Minimal Toggle Only -->
-      {#if jamStore.role === 'host'}
-        <div class="p-3 sm:p-4 rounded-xl sm:rounded-2xl bg-white/[0.02] border border-white/5 flex items-center justify-between w-full">
-          <div class="w-7 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl bg-white/5 flex items-center justify-center text-neutral-400">
-            <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
-            </svg>
-          </div>
           <button
             type="button"
-            role="switch"
-            aria-label="Toggle guest controls"
-            aria-checked={jamStore.allowGuestControls}
-            onclick={() => jamStore.toggleGuestControls()}
-            class="w-9 h-5 rounded-full transition-all duration-200 relative flex-shrink-0 cursor-pointer p-0.5 flex items-center {jamStore.allowGuestControls ? 'bg-accent/20 border border-accent/40' : 'bg-white/10 border border-white/10'}"
+            onclick={handleStartHost}
+            disabled={isHosting}
+            class="h-10 px-3.5 rounded-xl bg-accent/12 hover:bg-accent/20 text-accent active:scale-95 disabled:opacity-50 text-xs sm:text-sm font-medium flex items-center gap-1.5 transition-all cursor-pointer shrink-0"
+            aria-label="Start Jam"
           >
-            <span
-              class="w-3.5 h-3.5 rounded-full transition-transform duration-200 ease-out {jamStore.allowGuestControls ? 'translate-x-4 bg-accent' : 'translate-x-0 bg-neutral-500'}"
-            ></span>
-          </button>
-        </div>
-      {/if}
-
-      <!-- Connected Device Icons (Emoji + Host Star Only, Zero Text) -->
-      {#if jamStore.members.length > 0}
-        <div class="flex items-center flex-wrap gap-2 w-full pt-1">
-          {#each jamStore.members as m}
-            <div class="flex items-center gap-1.5 sm:gap-2 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg sm:rounded-xl bg-white/[0.02] border border-white/5">
-              <span class="text-xs sm:text-sm">
-                {#if m.device === 'android'}
-                  📱
-                {:else if m.device === 'windows'}
-                  💻
-                {:else}
-                  🌐
-                {/if}
-              </span>
-              {#if m.isHost}
-                <svg class="w-3 h-3 sm:w-3.5 sm:h-3.5 text-accent" fill="currentColor" viewBox="0 0 24 24">
-                  <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
-                </svg>
-              {/if}
-            </div>
-          {/each}
-        </div>
-      {/if}
-    </div>
-  {:else}
-    <!-- Idle State: 2 Ultra-Minimalist Icon Tiles Side-by-Side (Mobile & Desktop Matching Perfection) -->
-    <div class="grid grid-cols-2 gap-2.5 sm:gap-4 w-full max-w-xl mx-auto my-auto py-4 sm:py-8">
-      <!-- Tile 1: Host Button (Broadcast Icon + Interactive Dot, Zero Text) -->
-      <button
-        type="button"
-        onclick={handleStartHost}
-        disabled={isHosting}
-        class="group flex flex-col items-center justify-center gap-3 sm:gap-4 p-4 sm:p-12 rounded-2xl sm:rounded-3xl bg-white/[0.02] border border-white/5 hover:border-accent/40 hover:bg-accent/[0.02] active:scale-[0.98] transition-all duration-300 cursor-pointer disabled:opacity-50 min-h-[145px] sm:min-h-[200px]"
-        aria-label="Host"
-      >
-        <div class="w-12 h-12 sm:w-16 sm:h-16 rounded-xl sm:rounded-2xl bg-accent/10 text-accent flex items-center justify-center group-hover:scale-110 group-hover:bg-accent/20 transition-all duration-300">
-          {#if isHosting}
-            <div class="w-5 h-5 sm:w-6 sm:h-6 border-2 border-current border-t-transparent rounded-full animate-spin"></div>
-          {:else}
-            <JamIcon active={false} class="w-6 h-6 sm:w-8 sm:h-8" strokeWidth={1.8} />
-          {/if}
-        </div>
-        <div class="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-neutral-600 group-hover:bg-accent group-hover:scale-125 transition-all"></div>
-      </button>
-
-      <!-- Tile 2: Join Form Tile (Link Icon + Dots Placeholder + Arrow Button, Zero Text) -->
-      <div class="flex flex-col items-center justify-center gap-3 sm:gap-5 p-4 sm:p-12 rounded-2xl sm:rounded-3xl bg-white/[0.02] border border-white/5 min-h-[145px] sm:min-h-[200px]">
-        <div class="w-12 h-12 sm:w-16 sm:h-16 rounded-xl sm:rounded-2xl bg-white/5 text-neutral-300 flex items-center justify-center">
-          <svg class="w-6 h-6 sm:w-8 sm:h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
-          </svg>
-        </div>
-
-        <form onsubmit={(e) => { e.preventDefault(); handleJoin(); }} class="relative flex items-center w-full max-w-[124px] sm:max-w-xs">
-          <input
-            type="text"
-            maxlength="8"
-            bind:value={joinCodeInput}
-            oninput={() => { joinCodeInput = joinCodeInput.toUpperCase(); }}
-            placeholder="••••••"
-            autocapitalize="characters"
-            autocorrect="off"
-            spellcheck="false"
-            class="w-full bg-white/[0.04] border border-white/10 rounded-xl sm:rounded-2xl pl-2 sm:pl-4 pr-7 sm:pr-11 py-1.5 sm:py-2.5 text-center text-xs sm:text-sm text-white uppercase font-mono tracking-wider sm:tracking-[0.3em] placeholder-neutral-600 focus:outline-none focus:border-accent transition-colors"
-          />
-          <button
-            type="submit"
-            disabled={!joinCodeInput.trim() || isJoining}
-            class="absolute right-1 w-5 h-5 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl bg-white/10 hover:bg-white/20 active:scale-95 disabled:opacity-20 disabled:pointer-events-none text-white flex items-center justify-center transition-all cursor-pointer flex-shrink-0"
-            aria-label="Join"
-          >
-            {#if isJoining}
-              <div class="w-2.5 h-2.5 sm:w-3.5 sm:h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+            {#if isHosting}
+              <div class="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin"></div>
             {:else}
-              <svg class="w-2.5 h-2.5 sm:w-4 sm:h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
-              </svg>
+              <JamIcon active={false} class="w-4 h-4" strokeWidth={2} />
             {/if}
+            <span>Start</span>
           </button>
-        </form>
+        </div>
+      </div>
+      {/if}
+
+      <!-- Unified Always-Open List (#1 = Self row identical to Friend rows) -->
+      <div class="flex flex-col gap-1 w-full">
+        <!-- Row #1: Self -->
+        <div
+          class="group px-2 py-2 rounded-2xl hover:bg-white/[0.03] flex items-center justify-between gap-2.5 transition-all"
+        >
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="relative shrink-0">
+              {#if socialStore.avatarUrl}
+                <img
+                  src={socialStore.avatarUrl}
+                  alt={socialStore.displayName}
+                  referrerpolicy="no-referrer"
+                  class="w-9 h-9 rounded-full object-cover bg-white/10"
+                />
+              {:else}
+                <div class="w-9 h-9 rounded-full bg-white/10 text-neutral-300 text-xs font-semibold flex items-center justify-center uppercase">
+                  {(socialStore.displayName || 'G').slice(0, 1)}
+                </div>
+              {/if}
+              <span
+                class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-black {isSelfOnline ? 'bg-emerald-400' : 'bg-neutral-600'}"
+              ></span>
+            </div>
+
+            <div class="flex flex-col min-w-0">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="text-sm font-medium text-white truncate">{socialStore.displayName}</span>
+                {#if jamStore.status === 'connected'}
+                  <span class="px-1.5 py-0.5 rounded bg-accent/15 text-accent text-[9px] font-semibold uppercase tracking-wider shrink-0">
+                    Jam
+                  </span>
+                {/if}
+                {#if socialStore.profile?.friendCode}
+                  <button
+                    type="button"
+                    onclick={copyFriendCodeWithToast}
+                    class="px-1.5 py-0.5 rounded bg-white/[0.06] hover:bg-white/10 active:scale-95 text-[10px] font-mono text-neutral-300 tracking-wider cursor-pointer transition-all shrink-0"
+                    title="Copy friend code"
+                  >
+                    #{socialStore.profile.friendCode}
+                  </button>
+                {/if}
+              </div>
+
+              <div class="flex items-center gap-1.5 text-xs text-neutral-400 truncate mt-0.5">
+                {#if socialStore.connectionState === 'offline'}
+                  <button
+                    type="button"
+                    onclick={() => socialStore.ensureConnected()}
+                    class="text-xs text-neutral-400 hover:text-white text-left transition-colors cursor-pointer truncate"
+                  >
+                    Offline · Retry
+                  </button>
+                {:else if socialStore.connectionState === 'connecting'}
+                  <span class="truncate">Connecting…</span>
+                {:else if isSelfGhostMode}
+                  <span class="truncate">Ghost mode</span>
+                {:else if player.currentSong}
+                  {#if player.isPlaying}
+                    <PlayingEqualizer isPlaying={true} />
+                  {/if}
+                  <span class="truncate">{player.currentSong.title} · {player.currentSong.artist}</span>
+                {:else if jamStore.status === 'connected'}
+                  <span class="truncate">Hosting a Jam</span>
+                {:else}
+                  <span class="truncate">Online</span>
+                {/if}
+              </div>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-1.5 shrink-0">
+            {#if socialStore.isGuest}
+              <button
+                type="button"
+                onclick={() => googleAuthStore.signIn()}
+                disabled={googleAuthStore.isSigningIn}
+                class="h-7 px-3 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-medium transition-all cursor-pointer active:scale-95"
+              >
+                {googleAuthStore.isSigningIn ? '…' : 'Sign in'}
+              </button>
+            {/if}
+
+            <button
+              type="button"
+              onclick={() => { showAddFriend = !showAddFriend; }}
+              class="w-7 h-7 rounded-full {showAddFriend ? 'bg-white text-black' : 'bg-white/10 hover:bg-white/15 text-white'} flex items-center justify-center transition-all cursor-pointer active:scale-95"
+              title={socialStore.endpointUrl ? 'Add friend' : 'Connect Friends Server'}
+              aria-label="Add friend"
+            >
+              <svg class="w-3.5 h-3.5 transition-transform duration-200 {showAddFriend ? 'rotate-45' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14m-7-7h14" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Collapsible Single-Line Add Friend / Server Endpoint Bar -->
+        {#if showAddFriend}
+          <div class="px-2 py-1">
+            {#if !socialStore.endpointUrl}
+              <form onsubmit={(e) => { e.preventDefault(); void handleSaveServerUrl(); }} class="flex items-center gap-2 w-full">
+                <input
+                  type="url"
+                  bind:value={serverUrlInput}
+                  placeholder="Paste Cloudflare Worker URL (https://vibes-social....workers.dev)"
+                  class="flex-1 h-10 bg-[#0e0e11] text-white rounded-xl px-3.5 text-xs sm:text-sm placeholder:text-neutral-500 border-none outline-none focus:ring-0"
+                />
+                <button
+                  type="submit"
+                  disabled={!serverUrlInput.trim() || isConnectingServer}
+                  class="h-10 px-4 rounded-xl bg-white text-black hover:bg-neutral-200 active:scale-95 disabled:opacity-40 text-xs font-medium transition-all cursor-pointer shrink-0"
+                >
+                  {isConnectingServer ? '…' : 'Connect'}
+                </button>
+              </form>
+            {:else}
+              <form onsubmit={(e) => { e.preventDefault(); void handleSendFriendRequest(); }} class="flex items-center gap-2 w-full">
+                <input
+                  type="text"
+                  bind:value={friendInput}
+                  placeholder="Friend code (#ABC234) or Google email"
+                  autocapitalize="off"
+                  autocorrect="off"
+                  spellcheck="false"
+                  class="flex-1 h-10 bg-[#0e0e11] text-white rounded-xl px-3.5 text-xs sm:text-sm placeholder:text-neutral-500 border-none outline-none focus:ring-0"
+                />
+                <button
+                  type="submit"
+                  disabled={!friendInput.trim() || isSubmittingFriend}
+                  class="h-10 px-4 rounded-xl bg-white text-black hover:bg-neutral-200 active:scale-95 disabled:opacity-40 text-xs font-medium transition-all cursor-pointer shrink-0"
+                >
+                  {isSubmittingFriend ? '…' : 'Add'}
+                </button>
+              </form>
+            {/if}
+          </div>
+        {/if}
+
+        <!-- Incoming Friend Requests -->
+        {#if socialStore.incomingFriendRequests.length > 0}
+          <div class="flex flex-col gap-1.5 w-full px-1 py-1">
+            {#each socialStore.incomingFriendRequests as req (req.id)}
+              <div class="px-3 py-2 rounded-xl bg-[#0e0e11] flex items-center justify-between gap-3">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  {#if req.picture}
+                    <img src={req.picture} alt={req.displayName} referrerpolicy="no-referrer" class="w-8 h-8 rounded-full object-cover bg-white/10 shrink-0" />
+                  {:else}
+                    <div class="w-8 h-8 rounded-full bg-white/10 text-neutral-300 text-xs font-semibold flex items-center justify-center shrink-0 uppercase">
+                      {(req.displayName || 'V').slice(0, 1)}
+                    </div>
+                  {/if}
+                  <div class="flex flex-col min-w-0">
+                    <span class="text-xs font-medium text-white truncate">{req.displayName}</span>
+                    <span class="text-[11px] text-neutral-500">Friend request · #{req.friendCode}</span>
+                  </div>
+                </div>
+
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onclick={() => socialStore.respondFriendRequest(req.id, true)}
+                    class="w-7 h-7 rounded-full bg-white text-black hover:bg-neutral-200 flex items-center justify-center cursor-pointer active:scale-95"
+                    aria-label="Accept friend"
+                  >
+                    <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    onclick={() => socialStore.respondFriendRequest(req.id, false)}
+                    class="w-7 h-7 rounded-full bg-white/5 hover:bg-white/15 text-neutral-400 hover:text-white flex items-center justify-center cursor-pointer active:scale-95"
+                    aria-label="Decline friend"
+                  >
+                    <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+
+        <!-- Always-Open Friends Rows (#2+) -->
+        {#if socialStore.endpointUrl}
+          {#if sortedFriends.length > 0}
+            {#each sortedFriends as friend (friend.sub)}
+              {@const hasActivity = Boolean(friend.presence.song || friend.presence.jamCode)}
+              {@const isOnline = Boolean(friend.presence.online || hasActivity)}
+              {@const inThisJam = jamStore.status === 'connected' && (jamStore.members.some((m) => m.peerId === friend.sub) || Boolean(jamStore.roomCode && friend.presence.jamCode === jamStore.roomCode))}
+              {@const requested = socialStore.outgoingJoinTargets.has(friend.sub)}
+              {@const invited = socialStore.outgoingInviteTargets.has(friend.sub)}
+              {@const confirmingRemove = confirmRemoveSub === friend.sub}
+              <div
+                class="group px-2 py-2 rounded-2xl hover:bg-white/[0.03] flex items-center justify-between gap-2.5 transition-all {isOnline ? 'opacity-100' : 'opacity-60 hover:opacity-90'}"
+              >
+                <div class="flex items-center gap-3 min-w-0">
+                  <div class="relative shrink-0">
+                    {#if friend.picture}
+                      <img
+                        src={friend.picture}
+                        alt={friend.displayName}
+                        referrerpolicy="no-referrer"
+                        class="w-9 h-9 rounded-full object-cover bg-white/10"
+                      />
+                    {:else}
+                      <div class="w-9 h-9 rounded-full bg-white/10 text-neutral-300 text-xs font-semibold flex items-center justify-center uppercase">
+                        {(friend.displayName || 'G').slice(0, 1)}
+                      </div>
+                    {/if}
+                    <span
+                      class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-black {isOnline ? 'bg-emerald-400' : 'bg-neutral-600'}"
+                    ></span>
+                  </div>
+
+                  <div class="flex flex-col min-w-0">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span class="text-sm font-medium text-white truncate">{friend.displayName}</span>
+                      {#if friend.presence.jamCode}
+                        <span class="px-1.5 py-0.5 rounded bg-accent/15 text-accent text-[9px] font-semibold uppercase tracking-wider shrink-0">
+                          Jam
+                        </span>
+                      {/if}
+                    </div>
+                    <div class="flex items-center gap-1.5 text-xs text-neutral-400 truncate mt-0.5">
+                      {#if friend.presence.isPlaying}
+                        <PlayingEqualizer isPlaying={true} />
+                      {/if}
+                      <span class="truncate">{formatPresenceSubtitle(friend)}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="flex items-center gap-1.5 shrink-0">
+                  {#if inThisJam}
+                    <span class="h-7 px-3 rounded-full bg-accent/15 text-accent text-xs font-medium inline-flex items-center">
+                      In Jam
+                    </span>
+                  {:else if isOnline}
+                    <button
+                      type="button"
+                      onclick={() => socialStore.inviteFriendToJam(friend)}
+                      disabled={invited}
+                      class="h-7 px-3 rounded-full text-xs font-medium transition-all cursor-pointer active:scale-95 {invited ? 'bg-white/10 text-neutral-400' : jamStore.status === 'connected' ? 'bg-white text-black hover:bg-neutral-200' : 'bg-white/10 text-white hover:bg-white/15'}"
+                    >
+                      {invited ? 'Invited' : 'Invite'}
+                    </button>
+                    {#if jamStore.status !== 'connected'}
+                      <button
+                        type="button"
+                        onclick={() => socialStore.requestJoinFriend(friend)}
+                        disabled={requested}
+                        class="h-7 px-3 rounded-full text-xs font-medium transition-all cursor-pointer active:scale-95 {requested ? 'bg-white/10 text-neutral-400' : 'bg-white text-black hover:bg-neutral-200'}"
+                      >
+                        {requested ? 'Asked' : 'Join'}
+                      </button>
+                    {/if}
+                  {/if}
+
+                  <button
+                    type="button"
+                    onclick={() => handleRemoveFriendTap(friend.sub)}
+                    class="transition-all cursor-pointer active:scale-95 {confirmingRemove ? 'h-7 px-2.5 rounded-full bg-red-500/20 text-red-300 text-[11px] font-medium opacity-100' : 'w-7 h-7 rounded-full opacity-55 sm:opacity-0 sm:group-hover:opacity-100 hover:bg-red-500/15 text-neutral-500 hover:text-red-300 flex items-center justify-center'}"
+                    aria-label={confirmingRemove ? 'Confirm remove friend' : 'Remove friend'}
+                    title={confirmingRemove ? 'Tap again to remove' : 'Remove friend'}
+                  >
+                    {#if confirmingRemove}
+                      Remove?
+                    {:else}
+                      <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                      </svg>
+                    {/if}
+                  </button>
+                </div>
+              </div>
+            {/each}
+          {:else if socialStore.isLoadingFriends}
+            <div class="py-6 flex items-center justify-center">
+              <div class="w-4 h-4 border-2 border-neutral-600 border-t-transparent rounded-full animate-spin"></div>
+            </div>
+          {:else}
+            <div class="py-6 text-xs text-neutral-600 text-center">
+              Tap <span class="text-neutral-400">+</span> to add friends or share <span class="font-mono text-neutral-400">#{socialStore.profile?.friendCode || '------'}</span>
+            </div>
+          {/if}
+        {/if}
       </div>
     </div>
   {/if}

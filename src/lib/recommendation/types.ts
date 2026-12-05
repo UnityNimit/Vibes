@@ -67,11 +67,24 @@ export interface ArtistAffinity {
   lastInteracted: number;
 }
 
+export type DailyUsageDevices = Record<string, Record<string, number>>;
+export type UsageRange = 'week' | 'month' | 'all';
+
+export interface UsageChartPoint {
+  key: string;
+  label: string;
+  fullLabel: string;
+  seconds: number;
+  isToday?: boolean;
+  isFuture?: boolean;
+}
+
 export interface UserTasteProfile {
   history: HistoryItem[];
   playCounts: Record<string, number>;
   artistAffinities: Record<string, ArtistAffinity>;
   recentSearches: string[];
+  dailyUsageDevices?: DailyUsageDevices;
 }
 
 export interface PersistentFeedData {

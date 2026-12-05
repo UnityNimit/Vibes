@@ -9,6 +9,7 @@ import { discoveryService } from './discoveryService';
 import { nostalgiaService } from './nostalgiaService';
 
 const FEED_STORAGE_KEY = 'vibes_persistent_feed_v3';
+const FEED_STALE_MS = 4 * 60 * 60 * 1000; // 4 hours between automatic full feed refreshes
 
 export class RecommendationEngine {
   // --- Trending Section State ---
@@ -40,12 +41,14 @@ export class RecommendationEngine {
   // --- Dynamic Search Tags & Sync Meta ---
   recommendedSearches = $state<string[]>([]);
   lastUpdated = $state<number>(0);
+  isRefreshing = $state<boolean>(false);
 
   // Circadian state (re-computed)
   circadianInfo = $derived(getCircadianInfo());
 
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private bootRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private isRefreshingAll = false;
 
   constructor() {
@@ -54,20 +57,16 @@ export class RecommendationEngine {
         this.trendingRegion = getStoredRegionPreference();
         this.hydrateFromStorage();
 
-        // If feed is empty or stale (> 15 minutes), trigger background refresh
+        // Schedule initial feed check without double-fetching across views
         const hasCached = this.trendingSongs.length > 0 && this.recommendedSongs.length > 0;
-        const isStale = Date.now() - this.lastUpdated > 15 * 60 * 1000;
-        if (!hasCached || isStale) {
-          // If we have cached songs, delay background sync by 3.5s so startup CPU/network is 100% free for the user
-          const delay = hasCached ? 3500 : 300;
-          setTimeout(() => this.refreshAllFeeds(true), delay);
-        }
+        const delay = hasCached ? 3500 : 250;
+        this.bootRefreshTimer = setTimeout(() => {
+          this.bootRefreshTimer = null;
+          this.ensureFeedsReady();
+        }, delay);
 
         window.addEventListener('vibes:network-online', () => {
-          if (this.trendingSongs.length === 0 || this.recommendedSongs.length === 0) {
-            console.log('[RecommendationEngine] Network reconnected with empty feeds, refreshing...');
-            this.refreshAllFeeds(true);
-          }
+          this.ensureFeedsReady();
         });
       } catch (e) {
         console.error('[RecommendationEngine] Constructor init error:', e);
@@ -105,10 +104,10 @@ export class RecommendationEngine {
     }
   }
 
-  private persistFeedNow() {
+  private persistFeedNow(updateTimestamp = true) {
     if (typeof window === 'undefined') return;
     try {
-      const now = Date.now();
+      const nextUpdated = updateTimestamp ? Date.now() : this.lastUpdated;
       const data: PersistentFeedData = {
         recommendedSongs: this.recommendedSongs.slice(0, 60),
         recommendedToken: this.recommendedToken,
@@ -119,30 +118,37 @@ export class RecommendationEngine {
         oldSongs: this.oldSongs.slice(0, 60),
         oldToken: this.oldToken,
         recommendedSearches: this.recommendedSearches,
-        lastUpdated: now,
+        lastUpdated: nextUpdated,
         trendingMood: this.trendingMood,
         trendingRegion: this.trendingRegion
       };
       localStorage.setItem(FEED_STORAGE_KEY, JSON.stringify(data));
-      this.lastUpdated = now;
+      this.lastUpdated = nextUpdated;
     } catch (e) {
       console.error('[RecommendationEngine] Persist error:', e);
     }
   }
 
-  persistFeed(immediate = false) {
+  private pendingTimestampUpdate = false;
+
+  persistFeed(immediate = false, updateTimestamp = true) {
     if (typeof window === 'undefined') return;
+    this.pendingTimestampUpdate = this.pendingTimestampUpdate || updateTimestamp;
     if (this.persistTimer) {
       clearTimeout(this.persistTimer);
       this.persistTimer = null;
     }
     if (immediate) {
-      this.persistFeedNow();
+      const shouldUpdateTs = this.pendingTimestampUpdate;
+      this.pendingTimestampUpdate = false;
+      this.persistFeedNow(shouldUpdateTs);
       return;
     }
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null;
-      this.persistFeedNow();
+      const shouldUpdateTs = this.pendingTimestampUpdate;
+      this.pendingTimestampUpdate = false;
+      this.persistFeedNow(shouldUpdateTs);
     }, 800);
   }
 
@@ -368,33 +374,35 @@ export class RecommendationEngine {
     }
 
     this.recommendedSearches = list.slice(0, 10);
-    this.persistFeed();
+    this.persistFeed(false, false);
   }
 
   recordPlay(song: Song) {
     tasteProfile.recordPlay(song);
-    const count = tasteProfile.playCounts[song.id] || 0;
-    if (count >= 2 && !this.oldSongs.some(s => s.id === song.id)) {
-      this.oldSongs = [song, ...this.oldSongs];
-      this.persistFeed();
+    if (this.oldSongs.length === 0) {
+      const count = tasteProfile.playCounts[song.id] || 0;
+      if (count >= 2) {
+        this.oldSongs = [song];
+        this.persistFeed(false, false);
+      }
     }
-    this.scheduleEvolveFeed();
+    this.scheduleTagUpdate();
   }
 
   recordLike(song: Song, isLiked: boolean) {
     tasteProfile.recordLike(song, isLiked);
-    if (isLiked && !this.oldSongs.some(s => s.id === song.id)) {
-      this.oldSongs = [song, ...this.oldSongs];
+    if (isLiked && this.oldSongs.length === 0) {
+      this.oldSongs = [song];
+      this.persistFeed(false, false);
     }
-    this.persistFeed();
-    this.scheduleEvolveFeed();
+    this.scheduleTagUpdate();
   }
 
   recordSave(song: Song) {
     tasteProfile.recordSave(song);
-    if (!this.oldSongs.some(s => s.id === song.id)) {
-      this.oldSongs = [song, ...this.oldSongs];
-      this.persistFeed();
+    if (this.oldSongs.length === 0) {
+      this.oldSongs = [song];
+      this.persistFeed(false, false);
     }
   }
 
@@ -417,26 +425,61 @@ export class RecommendationEngine {
     this.updateRecommendedSearches();
   }
 
-  private scheduleEvolveFeed() {
+  private scheduleTagUpdate() {
     if (this.debounceTimer) clearTimeout(this.debounceTimer);
     this.debounceTimer = setTimeout(() => {
       this.updateRecommendedSearches();
-      // Dynamically evolve Recommended & Old Ones when user listens to music!
-      this.refreshRecommended(true);
-      this.refreshOldOnes(true);
+      // Only fill missing sections if still empty; never churn populated feeds mid-session
+      if (this.recommendedSongs.length === 0 && !this.isRecommendedLoading) {
+        this.refreshRecommended(false);
+      }
+      if (this.oldSongs.length === 0 && !this.isOldLoading) {
+        this.refreshOldOnes(false);
+      }
     }, 4500);
+  }
+
+  async ensureFeedsReady() {
+    if (this.bootRefreshTimer) {
+      clearTimeout(this.bootRefreshTimer);
+      this.bootRefreshTimer = null;
+    }
+    if (this.isRefreshingAll) return;
+
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine;
+    const hasPrimary = this.trendingSongs.length > 0 && this.recommendedSongs.length > 0;
+    const hasAll = hasPrimary && this.newSongs.length > 0 && this.oldSongs.length > 0;
+    const isStale = this.lastUpdated <= 0 || Date.now() - this.lastUpdated > FEED_STALE_MS;
+
+    if (!isOnline && hasPrimary) return;
+
+    if (isStale || !hasPrimary) {
+      await this.refreshAllFeeds(true);
+      return;
+    }
+
+    if (!hasAll) {
+      const missingTasks: Promise<void>[] = [];
+      if (this.newSongs.length === 0) missingTasks.push(this.refreshNewToYou(false));
+      if (this.oldSongs.length === 0) missingTasks.push(this.refreshOldOnes(false));
+      if (missingTasks.length > 0) {
+        await Promise.allSettled(missingTasks);
+      }
+    }
   }
 
   async refreshAllFeeds(force = true) {
     if (this.isRefreshingAll) return;
     this.isRefreshingAll = true;
+    this.isRefreshing = true;
     try {
       // Stagger: Trending + Recommended first (the top 2 carousels visible in viewport)
       await Promise.allSettled([
         this.refreshTrending(force),
         this.refreshRecommended(force)
       ]);
-      this.persistFeed();
+      const hasPrimary = this.trendingSongs.length > 0 || this.recommendedSongs.length > 0;
+      this.persistFeed(false, hasPrimary);
 
       // New To You and Old Ones staggered slightly so network pipe doesn't congest
       await Promise.allSettled([
@@ -444,9 +487,12 @@ export class RecommendationEngine {
         this.refreshOldOnes(force),
         this.updateRecommendedSearches()
       ]);
-      this.persistFeed(true);
+      const hasAnyFeed =
+        hasPrimary || this.newSongs.length > 0 || this.oldSongs.length > 0;
+      this.persistFeed(true, hasAnyFeed);
     } finally {
       this.isRefreshingAll = false;
+      this.isRefreshing = false;
     }
   }
 }

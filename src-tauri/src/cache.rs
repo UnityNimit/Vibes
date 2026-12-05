@@ -42,11 +42,187 @@ pub fn get_app_dir() -> PathBuf {
     base
 }
 
+const THUMB_EXTENSIONS: [&str; 4] = ["jpg", "jpeg", "webp", "png"];
+const MIN_THUMB_BYTES: usize = 2_500;
+
 pub fn get_cache_dir() -> PathBuf {
     let mut dir = get_app_dir();
     dir.push("cache");
     let _ = fs::create_dir_all(&dir);
     dir
+}
+
+pub fn find_cached_thumb(video_id: &str) -> Option<PathBuf> {
+    let cache_dir = get_cache_dir();
+    for ext in THUMB_EXTENSIONS {
+        let thumb_path = cache_dir.join(format!("{}.{}", video_id, ext));
+        if thumb_path.exists() {
+            if let Ok(meta) = fs::metadata(&thumb_path) {
+                if meta.len() >= MIN_THUMB_BYTES as u64 {
+                    return Some(thumb_path);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn remove_cached_thumb_files(video_id: &str) {
+    let cache_dir = get_cache_dir();
+    for ext in THUMB_EXTENSIONS {
+        let _ = fs::remove_file(cache_dir.join(format!("{}.{}", video_id, ext)));
+    }
+    let _ = fs::remove_file(cache_dir.join(format!("{}.thumb.tmp", video_id)));
+}
+
+fn upgrade_googleusercontent_thumb(raw: &str) -> Option<String> {
+    if !raw.contains("googleusercontent.com") {
+        return None;
+    }
+    let slash_idx = raw.rfind('/')?;
+    let eq_rel = raw[slash_idx..].find('=')?;
+    let eq_idx = slash_idx + eq_rel;
+    let suffix = &raw[eq_idx + 1..];
+    if suffix.starts_with('w') || suffix.starts_with('s') {
+        Some(format!("{}=w544-h544-l90-rj", &raw[..eq_idx]))
+    } else {
+        None
+    }
+}
+
+fn build_thumb_candidates(raw_thumb: &str, video_id: &str) -> Vec<String> {
+    let mut candidates = Vec::new();
+    let mut push_unique = |url: String| {
+        if !url.is_empty() && !candidates.contains(&url) {
+            candidates.push(url);
+        }
+    };
+
+    let raw = raw_thumb.trim();
+    if let Some(upgraded) = upgrade_googleusercontent_thumb(raw) {
+        push_unique(upgraded);
+        push_unique(raw.to_string());
+        return candidates;
+    }
+
+    let vid = video_id.trim();
+    if !vid.is_empty() {
+        push_unique(format!("https://i.ytimg.com/vi/{}/maxresdefault.jpg", vid));
+        push_unique(format!("https://i.ytimg.com/vi/{}/hq720.jpg", vid));
+    }
+
+    if let Some(clean_raw) = raw.split('?').next() {
+        push_unique(clean_raw.to_string());
+    }
+    if !raw.is_empty() {
+        push_unique(raw.to_string());
+    }
+
+    if !vid.is_empty() {
+        push_unique(format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", vid));
+        push_unique(format!("https://i.ytimg.com/vi/{}/mqdefault.jpg", vid));
+    }
+
+    candidates
+}
+
+fn detect_image_ext(bytes: &[u8], content_type: Option<&str>) -> Option<&'static str> {
+    if bytes.len() < MIN_THUMB_BYTES {
+        return None;
+    }
+    let ct = content_type.unwrap_or("").to_ascii_lowercase();
+    if ct.starts_with("text/") {
+        return None;
+    }
+
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("jpg");
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1A\n") {
+        return Some("png");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("webp");
+    }
+
+    if ct.contains("webp") {
+        Some("webp")
+    } else if ct.contains("png") {
+        Some("png")
+    } else if ct.contains("jpeg") || ct.contains("jpg") || ct.starts_with("image/") {
+        Some("jpg")
+    } else {
+        None
+    }
+}
+
+pub async fn download_song_thumb(song: &Song) -> Option<PathBuf> {
+    if let Some(existing) = find_cached_thumb(&song.id) {
+        return Some(existing);
+    }
+
+    let cache_dir = get_cache_dir();
+    let temp_path = cache_dir.join(format!("{}.thumb.tmp", song.id));
+    let client = &crate::youtube::HTTP_CLIENT;
+    let user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
+    for url in build_thumb_candidates(&song.thumb, &song.id) {
+        let Ok(resp) = client
+            .get(&url)
+            .header("User-Agent", user_agent)
+            .header("Accept", "image/webp,image/png,image/jpeg,image/*,*/*;q=0.8")
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await
+        else {
+            continue;
+        };
+
+        if !resp.status().is_success() {
+            continue;
+        }
+
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|h| h.to_str().ok())
+            .map(|s| s.to_string());
+
+        let Ok(bytes) = resp.bytes().await else {
+            continue;
+        };
+
+        let Some(ext) = detect_image_ext(&bytes, content_type.as_deref()) else {
+            continue;
+        };
+
+        if fs::write(&temp_path, &bytes).is_err() {
+            let _ = fs::remove_file(&temp_path);
+            continue;
+        }
+
+        let final_path = cache_dir.join(format!("{}.{}", song.id, ext));
+        remove_cached_thumb_files_except(&cache_dir, &song.id, Some(&temp_path));
+        if fs::rename(&temp_path, &final_path).is_ok() {
+            return Some(final_path);
+        }
+        let _ = fs::remove_file(&temp_path);
+    }
+
+    None
+}
+
+fn remove_cached_thumb_files_except(cache_dir: &std::path::Path, video_id: &str, keep: Option<&std::path::Path>) {
+    for ext in THUMB_EXTENSIONS {
+        let p = cache_dir.join(format!("{}.{}", video_id, ext));
+        if keep != Some(p.as_path()) {
+            let _ = fs::remove_file(p);
+        }
+    }
+    let tmp = cache_dir.join(format!("{}.thumb.tmp", video_id));
+    if keep != Some(tmp.as_path()) {
+        let _ = fs::remove_file(tmp);
+    }
 }
 
 pub fn get_cached_file(video_id: &str) -> Option<PathBuf> {
@@ -72,33 +248,17 @@ pub fn save_song_metadata(song: &Song) -> Result<(), String> {
     Ok(())
 }
 
-pub async fn download_song_async(song: Song) -> Result<(), String> {
-    let video_id = song.id.clone();
-    let cache_dir = get_cache_dir();
-    let audio_path = cache_dir.join(format!("{}.m4a", video_id));
-    let temp_path = cache_dir.join(format!("{}.m4a.tmp", video_id));
-
-    // 1. If already completely downloaded, ensure metadata exists and return
-    if audio_path.exists() {
-        if let Ok(meta) = fs::metadata(&audio_path) {
-            if meta.len() >= 50_000 {
-                let _ = save_song_metadata(&song);
-                return Ok(());
-            }
-        }
-    }
-
+async fn download_audio_to_disk(video_id: &str, audio_path: &std::path::Path, temp_path: &std::path::Path) -> Result<u64, String> {
     // Clean up any stale temp file from an interrupted prior download
-    let _ = fs::remove_file(&temp_path);
+    let _ = fs::remove_file(temp_path);
 
-    // 2. Resolve direct audio stream URL
-    let mut stream_url = crate::youtube::resolve_stream_url(&video_id).await?;
+    // Resolve direct audio stream URL
+    let mut stream_url = crate::youtube::resolve_stream_url(video_id).await?;
 
     let client = &crate::youtube::HTTP_CLIENT;
-
     let user_agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 
-    // 3. Probe with Range 0-0 to obtain total file size & verify stream validity
+    // Probe with Range 0-0 to obtain total file size & verify stream validity
     let mut probe_resp = client
         .get(&stream_url)
         .header("Range", "bytes=0-0")
@@ -111,7 +271,7 @@ pub async fn download_song_async(song: Song) -> Result<(), String> {
     // If stream URL is expired or forbidden (403), re-resolve a fresh URL directly
     if let Ok(ref r) = probe_resp {
         if r.status() == reqwest::StatusCode::FORBIDDEN || !r.status().is_success() {
-            if let Ok(fresh_url) = crate::youtube::resolve_stream_url_innertube(&video_id).await {
+            if let Ok(fresh_url) = crate::youtube::resolve_stream_url_innertube(video_id).await {
                 stream_url = fresh_url;
                 probe_resp = client
                     .get(&stream_url)
@@ -143,7 +303,7 @@ pub async fn download_song_async(song: Song) -> Result<(), String> {
         .create(true)
         .write(true)
         .truncate(true)
-        .open(&temp_path)
+        .open(temp_path)
         .map_err(|e| format!("Failed to create temporary cache file: {}", e))?;
     let mut writer = std::io::BufWriter::with_capacity(256 * 1024, file);
 
@@ -185,13 +345,13 @@ pub async fn download_song_async(song: Song) -> Result<(), String> {
             }
 
             let b = chunk_bytes.ok_or_else(|| {
-                let _ = fs::remove_file(&temp_path);
+                let _ = fs::remove_file(temp_path);
                 format!("Failed downloading audio chunk {} after retries", range_hdr)
             })?;
 
             offset += b.len();
             writer.write_all(&b).map_err(|e| {
-                let _ = fs::remove_file(&temp_path);
+                let _ = fs::remove_file(temp_path);
                 format!("Failed writing chunk to disk: {}", e)
             })?;
         }
@@ -207,42 +367,83 @@ pub async fn download_song_async(song: Song) -> Result<(), String> {
             .map_err(|e| format!("Download stream error: {}", e))?;
 
         if !full_resp.status().is_success() {
-            let _ = fs::remove_file(&temp_path);
+            let _ = fs::remove_file(temp_path);
             return Err(format!("Download stream HTTP error: {}", full_resp.status()));
         }
 
         let full_bytes = full_resp.bytes().await.map_err(|e| {
-            let _ = fs::remove_file(&temp_path);
+            let _ = fs::remove_file(temp_path);
             format!("Failed reading audio bytes: {}", e)
         })?;
 
         writer.write_all(&full_bytes).map_err(|e| {
-            let _ = fs::remove_file(&temp_path);
+            let _ = fs::remove_file(temp_path);
             format!("Failed writing cache file: {}", e)
         })?;
     }
 
     writer.flush().map_err(|e| {
-        let _ = fs::remove_file(&temp_path);
+        let _ = fs::remove_file(temp_path);
         format!("Failed flushing cache file: {}", e)
     })?;
     drop(writer);
 
-
-
     // Verify written file size
-    let final_len = fs::metadata(&temp_path).map(|m| m.len()).unwrap_or(0);
+    let final_len = fs::metadata(temp_path).map(|m| m.len()).unwrap_or(0);
     if final_len < 50_000 {
-        let _ = fs::remove_file(&temp_path);
+        let _ = fs::remove_file(temp_path);
         return Err("Downloaded audio file too small".to_string());
     }
 
     // Atomically finalize: remove existing audio_path first to guarantee rename succeeds on Windows & Android
-    let _ = fs::remove_file(&audio_path);
-    fs::rename(&temp_path, &audio_path).map_err(|e| {
-        let _ = fs::remove_file(&temp_path);
+    let _ = fs::remove_file(audio_path);
+    fs::rename(temp_path, audio_path).map_err(|e| {
+        let _ = fs::remove_file(temp_path);
         format!("Failed finalizing cache file: {}", e)
     })?;
+
+    Ok(final_len)
+}
+
+pub async fn download_song_async(song: Song) -> Result<(), String> {
+    let video_id = song.id.clone();
+    let cache_dir = get_cache_dir();
+    let audio_path = cache_dir.join(format!("{}.m4a", video_id));
+    let temp_path = cache_dir.join(format!("{}.m4a.tmp", video_id));
+
+    // 1. If already completely downloaded, ensure metadata and thumbnail exist and return
+    if audio_path.exists() {
+        if let Ok(meta) = fs::metadata(&audio_path) {
+            if meta.len() >= 50_000 {
+                let thumb_saved = if find_cached_thumb(&video_id).is_none() {
+                    download_song_thumb(&song).await.is_some()
+                } else {
+                    false
+                };
+                let _ = save_song_metadata(&song);
+                if thumb_saved {
+                    invalidate_cache_index();
+                }
+                return Ok(());
+            }
+        }
+    }
+
+    // 2. Download audio and thumbnail concurrently so artwork adds zero extra wait time
+    let (audio_res, _thumb_res) = tokio::join!(
+        download_audio_to_disk(&video_id, &audio_path, &temp_path),
+        download_song_thumb(&song)
+    );
+
+    let final_len = match audio_res {
+        Ok(len) => len,
+        Err(e) => {
+            if !audio_path.exists() {
+                remove_cached_thumb_files(&video_id);
+            }
+            return Err(e);
+        }
+    };
 
     save_song_metadata(&song)?;
     invalidate_cache_index();
@@ -288,6 +489,12 @@ fn scan_cached_songs_from_disk() -> Result<Vec<CacheItem>, String> {
                                     .modified()
                                     .map(|t| format!("{:?}", t))
                                     .unwrap_or_else(|_| "Recently".to_string());
+                                let thumb_path = find_cached_thumb(&song.id);
+                                let thumb_size = thumb_path
+                                    .as_ref()
+                                    .and_then(|p| fs::metadata(p).ok())
+                                    .map(|m| m.len())
+                                    .unwrap_or(0);
 
                                 items.push(CacheItem {
                                     id: song.id,
@@ -296,7 +503,8 @@ fn scan_cached_songs_from_disk() -> Result<Vec<CacheItem>, String> {
                                     album: song.album,
                                     duration: song.duration,
                                     thumb: song.thumb,
-                                    file_size_bytes: meta.len(),
+                                    local_thumb: thumb_path.map(|p| p.to_string_lossy().to_string()),
+                                    file_size_bytes: meta.len() + thumb_size,
                                     cached_at: cached_time,
                                 });
                             }
@@ -310,6 +518,33 @@ fn scan_cached_songs_from_disk() -> Result<Vec<CacheItem>, String> {
     Ok(items)
 }
 
+pub async fn backfill_missing_thumbs() -> bool {
+    let Ok(items) = get_cached_songs() else {
+        return false;
+    };
+    let mut updated_any = false;
+    for item in items {
+        if item.local_thumb.is_some() {
+            continue;
+        }
+        let song = Song {
+            id: item.id,
+            title: item.title,
+            artist: item.artist,
+            album: item.album,
+            duration: item.duration,
+            thumb: item.thumb,
+        };
+        if download_song_thumb(&song).await.is_some() {
+            updated_any = true;
+        }
+    }
+    if updated_any {
+        invalidate_cache_index();
+    }
+    updated_any
+}
+
 pub fn delete_cache_item(video_id: &str) -> Result<(), String> {
     let cache_dir = get_cache_dir();
     let audio_path = cache_dir.join(format!("{}.m4a", video_id));
@@ -319,6 +554,7 @@ pub fn delete_cache_item(video_id: &str) -> Result<(), String> {
     let _ = fs::remove_file(audio_path);
     let _ = fs::remove_file(temp_path);
     let _ = fs::remove_file(meta_path);
+    remove_cached_thumb_files(video_id);
     invalidate_cache_index();
     Ok(())
 }
@@ -350,6 +586,33 @@ pub fn get_cache_stats() -> Result<CacheStats, String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn test_thumb_helpers() {
+        let upgraded = upgrade_googleusercontent_thumb(
+            "https://lh3.googleusercontent.com/abc123=w60-h60-l90-rj",
+        );
+        assert_eq!(
+            upgraded.as_deref(),
+            Some("https://lh3.googleusercontent.com/abc123=w544-h544-l90-rj")
+        );
+
+        let candidates = build_thumb_candidates(
+            "https://i.ytimg.com/vi/kJQP7kiw5Fk/hq720.jpg?sqp=123",
+            "kJQP7kiw5Fk",
+        );
+        assert_eq!(
+            candidates.first().map(String::as_str),
+            Some("https://i.ytimg.com/vi/kJQP7kiw5Fk/maxresdefault.jpg")
+        );
+        assert!(candidates.contains(&"https://i.ytimg.com/vi/kJQP7kiw5Fk/hq720.jpg".to_string()));
+
+        let mut fake_jpg = vec![0xFF, 0xD8, 0xFF, 0xE0];
+        fake_jpg.resize(MIN_THUMB_BYTES, 0);
+        assert_eq!(detect_image_ext(&fake_jpg, Some("text/plain")), None);
+        assert_eq!(detect_image_ext(&fake_jpg, Some("image/jpeg")), Some("jpg"));
+        assert_eq!(detect_image_ext(&[0xFF, 0xD8, 0xFF], Some("image/jpeg")), None);
+    }
+
     #[tokio::test]
     async fn test_full_download_pipeline() {
         let song = Song {
@@ -365,16 +628,20 @@ mod tests {
         let res = download_song_async(song.clone()).await;
         assert!(res.is_ok(), "Download failed: {:?}", res.err());
 
-        // Verify cached file exists and is readable
+        // Verify cached audio and thumbnail files exist
         let cached = get_cached_file(&song.id);
-        assert!(cached.is_some(), "Cached file not found");
+        assert!(cached.is_some(), "Cached audio file not found");
+        let cached_thumb = find_cached_thumb(&song.id);
+        assert!(cached_thumb.is_some(), "Cached thumbnail file not found");
 
-        // Verify it appears in get_cached_songs()
+        // Verify it appears in get_cached_songs() with local_thumb
         let songs = get_cached_songs().unwrap();
-        assert!(songs.iter().any(|s| s.id == song.id), "Song not in cached list");
+        let entry = songs.iter().find(|s| s.id == song.id).expect("Song not in cached list");
+        assert!(entry.local_thumb.is_some(), "local_thumb missing in CacheItem");
 
-        // Clean up test cache
+        // Clean up test cache and verify both audio and thumbnail are removed
         let _ = delete_cache_item(&song.id);
+        assert!(find_cached_thumb(&song.id).is_none(), "Cached thumbnail was not deleted");
     }
 }
 

@@ -5,13 +5,24 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.drawable.Icon
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaMetadata
+import android.media.RingtoneManager
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.wifi.WifiManager
@@ -21,10 +32,12 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 class MediaPlaybackService : Service() {
@@ -32,6 +45,7 @@ class MediaPlaybackService : Service() {
     private lateinit var mediaSession: MediaSession
     private val mainHandler = Handler(Looper.getMainLooper())
     private val imageExecutor = Executors.newSingleThreadExecutor()
+    private val stateExecutor = Executors.newSingleThreadExecutor()
 
     private var currentTitle: String = "Vibes"
     private var currentArtist: String = ""
@@ -39,17 +53,67 @@ class MediaPlaybackService : Service() {
     private var currentDurationSec: Double = 0.0
     private var currentPositionSec: Double = 0.0
     private var isPlaying: Boolean = false
+    private var isTrackLoading: Boolean = false
     private var currentArtworkBitmap: Bitmap? = null
+    private var currentNotificationBitmap: Bitmap? = null
     @Volatile
     private var currentArtworkTargetUrl: String = ""
+    @Volatile
     private var isForegroundStarted: Boolean = false
+    @Volatile
+    private var isServiceStopped: Boolean = false
+    private val stateLock = Any()
+    private var lastNotifKey: String? = null
+    private var noisyReceiverRegistered: Boolean = false
+
+    private val becomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && (isPlaying || isPlayingNow)) {
+                MainActivity.sendMediaCommand("pause")
+            }
+        }
+    }
+
+    private val idleDetachRunnable = Runnable {
+        if (!isPlaying && !isTrackLoading && !isServiceStopped) {
+            releaseLocks()
+            stopForegroundDetachSync()
+        }
+    }
+
+    private val keepaliveRunnable = object : Runnable {
+        override fun run() {
+            if (isServiceStopped) return
+            if (isPlaying || isTrackLoading || isPlayingNow) {
+                acquireLocks()
+                mainHandler.postDelayed(this, LOCK_RENEW_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun buildNotifKeyLocked(): String {
+        val hasBmp = (currentNotificationBitmap ?: currentArtworkBitmap) != null
+        return "$isPlaying|$currentTitle|$currentArtist|$currentArtworkTargetUrl|$hasBmp"
+    }
+
+    private var cachedContentIntent: PendingIntent? = null
+    private var cachedPrevAction: Notification.Action? = null
+    private var cachedNextAction: Notification.Action? = null
+    private var cachedPlayAction: Notification.Action? = null
+    private var cachedPauseAction: Notification.Action? = null
+    private var cachedDeleteIntent: PendingIntent? = null
+    private var cachedNotificationManager: NotificationManager? = null
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
     companion object {
         const val CHANNEL_ID = "vibes_media_playback"
+        const val JAM_CHANNEL_ID = "vibes_jam_requests"
         const val NOTIFICATION_ID = 1001
+        private const val JAM_NOTIF_BASE_ID = 2200
+        private const val IDLE_PAUSE_DETACH_MS = 10 * 60 * 1000L
+        private const val LOCK_RENEW_INTERVAL_MS = 15 * 60 * 1000L
 
         const val ACTION_PLAY = "com.vibes.music.ACTION_PLAY"
         const val ACTION_PAUSE = "com.vibes.music.ACTION_PAUSE"
@@ -61,16 +125,332 @@ class MediaPlaybackService : Service() {
 
         const val ACTION_UPDATE_METADATA = "com.vibes.music.ACTION_UPDATE_METADATA"
         const val ACTION_UPDATE_STATE = "com.vibes.music.ACTION_UPDATE_STATE"
+        const val ACTION_SET_LOADING = "com.vibes.music.ACTION_SET_LOADING"
 
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_ARTIST = "extra_artist"
         const val EXTRA_ARTWORK_URL = "extra_artwork_url"
         const val EXTRA_DURATION = "extra_duration"
         const val EXTRA_IS_PLAYING = "extra_is_playing"
+        const val EXTRA_IS_LOADING = "extra_is_loading"
         const val EXTRA_POSITION = "extra_position"
+        const val EXTRA_REQUIRE_FOREGROUND = "extra_require_foreground"
+
+        const val EXTRA_JAM_ACTION = "extra_jam_action"
+        const val EXTRA_JAM_REQUEST_ID = "extra_jam_request_id"
+        const val EXTRA_JAM_NOTIF_ID = "extra_jam_notif_id"
 
         @Volatile
         var isPlayingNow: Boolean = false
+
+        @Volatile
+        var isForegroundSessionActive: Boolean = false
+
+        @Volatile
+        var isServiceRunningInForeground: Boolean = false
+
+        private val jamNotifExecutor = Executors.newSingleThreadExecutor()
+        private val activeJamNotifIds = ConcurrentHashMap<String, Int>()
+
+        fun jamNotificationIdFor(requestId: String): Int {
+            return JAM_NOTIF_BASE_ID + ((requestId.hashCode() and 0x7fffffff) % 400)
+        }
+
+        fun untrackJamNotificationId(requestId: String) {
+            activeJamNotifIds.remove(requestId)
+        }
+
+        private fun dispatchServiceIntent(context: Context, intent: Intent, fgNeeded: Boolean) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && (fgNeeded || !isServiceRunningInForeground)) {
+                    if (!isServiceRunningInForeground) {
+                        intent.putExtra(EXTRA_REQUIRE_FOREGROUND, true)
+                        ContextCompat.startForegroundService(context, intent)
+                    } else {
+                        try {
+                            intent.putExtra(EXTRA_REQUIRE_FOREGROUND, false)
+                            context.startService(intent)
+                        } catch (_: IllegalStateException) {
+                            intent.putExtra(EXTRA_REQUIRE_FOREGROUND, true)
+                            ContextCompat.startForegroundService(context, intent)
+                        }
+                    }
+                } else {
+                    intent.putExtra(EXTRA_REQUIRE_FOREGROUND, false)
+                    context.startService(intent)
+                }
+            } catch (t: Throwable) {
+                android.util.Log.w("MediaPlaybackService", "dispatchServiceIntent error", t)
+            }
+        }
+
+        fun setTrackLoading(context: Context, loading: Boolean) {
+            val intent = Intent(context, MediaPlaybackService::class.java).apply {
+                action = ACTION_SET_LOADING
+                putExtra(EXTRA_IS_LOADING, loading)
+            }
+            dispatchServiceIntent(context, intent, loading || isPlayingNow || isForegroundSessionActive)
+        }
+
+        fun ensureJamChannel(context: Context, nm: NotificationManager) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val existing = nm.getNotificationChannel(JAM_CHANNEL_ID)
+                if (existing != null) return
+                val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                val audioAttrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val channel = NotificationChannel(
+                    JAM_CHANNEL_ID,
+                    "Jam Join Requests",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Custom alerts when a friend requests to join your Jam"
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0L, 90L, 60L, 120L)
+                    setSound(soundUri, audioAttrs)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
+                nm.createNotificationChannel(channel)
+            }
+        }
+
+        fun showJamRequestNotification(
+            context: Context,
+            requestId: String,
+            fromName: String,
+            fromPictureUrl: String,
+            songTitle: String,
+            isInvite: Boolean = false
+        ) {
+            if (requestId.isBlank()) return
+            val appCtx = context.applicationContext
+            val notifId = jamNotificationIdFor(requestId)
+            activeJamNotifIds[requestId] = notifId
+
+            jamNotifExecutor.execute {
+                val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    ?: return@execute
+                ensureJamChannel(appCtx, nm)
+
+                val displayName = fromName.trim().ifEmpty { "Friend" }
+                val cleanSong = songTitle.trim()
+
+                val firstNotif = buildJamNotification(
+                    appCtx,
+                    notifId,
+                    requestId,
+                    displayName,
+                    cleanSong,
+                    avatar = null,
+                    onlyAlertOnce = false,
+                    isInvite = isInvite
+                )
+                try {
+                    nm.notify(notifId, firstNotif)
+                } catch (e: SecurityException) {
+                    android.util.Log.w("MediaPlaybackService", "POST_NOTIFICATIONS missing for Jam alert", e)
+                    return@execute
+                } catch (_: Exception) {}
+
+                if (fromPictureUrl.isNotBlank() && activeJamNotifIds.containsKey(requestId)) {
+                    val bmp = downloadAndCircleCropAvatar(fromPictureUrl)
+                    if (bmp != null && activeJamNotifIds.containsKey(requestId)) {
+                        val updatedNotif = buildJamNotification(
+                            appCtx,
+                            notifId,
+                            requestId,
+                            displayName,
+                            cleanSong,
+                            avatar = bmp,
+                            onlyAlertOnce = true,
+                            isInvite = isInvite
+                        )
+                        try {
+                            nm.notify(notifId, updatedNotif)
+                        } catch (_: Exception) {}
+                    }
+                }
+            }
+        }
+
+        fun dismissJamRequestNotification(context: Context, requestId: String?) {
+            val nm = context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return
+            if (requestId.isNullOrBlank()) {
+                for ((reqId, nId) in activeJamNotifIds.entries) {
+                    activeJamNotifIds.remove(reqId)
+                    try {
+                        nm.cancel(nId)
+                    } catch (_: Exception) {}
+                }
+                return
+            }
+            val nId = activeJamNotifIds.remove(requestId) ?: jamNotificationIdFor(requestId)
+            try {
+                nm.cancel(nId)
+            } catch (_: Exception) {}
+        }
+
+        private fun buildJamNotification(
+            context: Context,
+            notifId: Int,
+            requestId: String,
+            fromName: String,
+            songTitle: String,
+            avatar: Bitmap?,
+            onlyAlertOnce: Boolean,
+            isInvite: Boolean = false
+        ): Notification {
+            val pkg = context.packageName
+            val subtitleCompact = if (isInvite) {
+                if (songTitle.isNotEmpty()) "Invited you • $songTitle" else "Invited you to jam"
+            } else if (songTitle.isNotEmpty()) {
+                "Listening to $songTitle"
+            } else {
+                "Tap to accept or decline"
+            }
+            val subtitleExpanded = if (isInvite) {
+                if (songTitle.isNotEmpty()) "Invited you to jam • ♪ $songTitle" else "Invited you to listen together"
+            } else if (songTitle.isNotEmpty()) {
+                "Wants to join • ♪ $songTitle"
+            } else {
+                "Wants to listen together in your Jam"
+            }
+
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+                putExtra(EXTRA_JAM_ACTION, "open")
+                putExtra(EXTRA_JAM_REQUEST_ID, requestId)
+                putExtra(EXTRA_JAM_NOTIF_ID, notifId)
+            }
+            val openPending = PendingIntent.getActivity(
+                context,
+                notifId * 10 + 1,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val acceptIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+                putExtra(EXTRA_JAM_ACTION, "accept")
+                putExtra(EXTRA_JAM_REQUEST_ID, requestId)
+                putExtra(EXTRA_JAM_NOTIF_ID, notifId)
+            }
+            val acceptPending = PendingIntent.getActivity(
+                context,
+                notifId * 10 + 2,
+                acceptIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val declineIntent = Intent(context, JamActionReceiver::class.java).apply {
+                putExtra(EXTRA_JAM_ACTION, "decline")
+                putExtra(EXTRA_JAM_REQUEST_ID, requestId)
+                putExtra(EXTRA_JAM_NOTIF_ID, notifId)
+            }
+            val declinePending = PendingIntent.getBroadcast(
+                context,
+                notifId * 10 + 3,
+                declineIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val compactView = RemoteViews(pkg, R.layout.notification_jam_request_compact).apply {
+                setTextViewText(R.id.jam_notif_title, if (isInvite) "$fromName invited you" else "$fromName wants to jam")
+                setTextViewText(R.id.jam_notif_subtitle, subtitleCompact)
+                setTextViewText(R.id.jam_notif_accept_compact, if (isInvite) "Join" else "Accept")
+                setOnClickPendingIntent(R.id.jam_notif_accept_compact, acceptPending)
+                if (avatar != null) {
+                    setImageViewBitmap(R.id.jam_notif_avatar, avatar)
+                } else {
+                    setImageViewResource(R.id.jam_notif_avatar, R.drawable.ic_notification_small)
+                }
+            }
+
+            val expandedView = RemoteViews(pkg, R.layout.notification_jam_request_expanded).apply {
+                setTextViewText(R.id.jam_notif_badge, if (isInvite) "VIBES JAM INVITE" else "JOIN REQUEST")
+                setTextViewText(R.id.jam_notif_title_big, fromName)
+                setTextViewText(R.id.jam_notif_subtitle_big, subtitleExpanded)
+                setTextViewText(R.id.jam_notif_accept, if (isInvite) "Join Jam" else "Accept & Jam")
+                setOnClickPendingIntent(R.id.jam_notif_accept, acceptPending)
+                setOnClickPendingIntent(R.id.jam_notif_decline, declinePending)
+                if (avatar != null) {
+                    setImageViewBitmap(R.id.jam_notif_avatar_big, avatar)
+                } else {
+                    setImageViewResource(R.id.jam_notif_avatar_big, R.drawable.ic_notification_small)
+                }
+            }
+
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(context, JAM_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(context)
+            }
+
+            builder
+                .setSmallIcon(R.drawable.ic_notification_small)
+                .setContentTitle("$fromName wants to jam")
+                .setContentText(subtitleExpanded)
+                .setContentIntent(openPending)
+                .setDeleteIntent(declinePending)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(onlyAlertOnce)
+                .setCategory(Notification.CATEGORY_SOCIAL)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setTimeoutAfter(75_000L)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                builder.setCustomContentView(compactView)
+                builder.setCustomBigContentView(expandedView)
+                builder.setCustomHeadsUpContentView(expandedView)
+            }
+
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                @Suppress("DEPRECATION")
+                builder.setPriority(Notification.PRIORITY_HIGH)
+            }
+
+            return builder.build()
+        }
+
+        private fun downloadAndCircleCropAvatar(urlStr: String): Bitmap? {
+            var connection: HttpURLConnection? = null
+            var stream: InputStream? = null
+            return try {
+                connection = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 3500
+                    readTimeout = 3500
+                    instanceFollowRedirects = true
+                    doInput = true
+                }
+                connection.connect()
+                if (connection.responseCode !in 200..299) return null
+                stream = connection.inputStream
+                val raw = BitmapFactory.decodeStream(stream) ?: return null
+                val size = 128
+                val minSide = minOf(raw.width, raw.height)
+                val xOff = (raw.width - minSide) / 2
+                val yOff = (raw.height - minSide) / 2
+                val output = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(output)
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+                val dest = RectF(0f, 0f, size.toFloat(), size.toFloat())
+                canvas.drawOval(dest, paint)
+                paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+                val srcRect = Rect(xOff, yOff, xOff + minSide, yOff + minSide)
+                canvas.drawBitmap(raw, srcRect, dest, paint)
+                if (raw !== output) raw.recycle()
+                output
+            } catch (_: Throwable) {
+                null
+            } finally {
+                try { stream?.close() } catch (_: Exception) {}
+                try { connection?.disconnect() } catch (_: Exception) {}
+            }
+        }
 
         fun startOrUpdateMetadata(
             context: Context,
@@ -86,15 +466,7 @@ class MediaPlaybackService : Service() {
                 putExtra(EXTRA_ARTWORK_URL, artworkUrl)
                 putExtra(EXTRA_DURATION, durationSec)
             }
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    ContextCompat.startForegroundService(context, intent)
-                } else {
-                    context.startService(intent)
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
+            dispatchServiceIntent(context, intent, true)
         }
 
         fun updatePlaybackState(
@@ -108,19 +480,13 @@ class MediaPlaybackService : Service() {
                 putExtra(EXTRA_IS_PLAYING, isPlaying)
                 putExtra(EXTRA_POSITION, positionSec)
             }
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isPlaying) {
-                    ContextCompat.startForegroundService(context, intent)
-                } else {
-                    context.startService(intent)
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
+            dispatchServiceIntent(context, intent, isPlaying || isForegroundSessionActive)
         }
 
         fun stopNotification(context: Context) {
             isPlayingNow = false
+            isForegroundSessionActive = false
+            isServiceRunningInForeground = false
             val intent = Intent(context, MediaPlaybackService::class.java).apply {
                 action = ACTION_STOP
             }
@@ -136,8 +502,85 @@ class MediaPlaybackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        cachedNotificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         createNotificationChannel()
+        initCachedNotificationActions()
         initMediaSession()
+        try {
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(becomingNoisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(becomingNoisyReceiver, filter)
+            }
+            noisyReceiverRegistered = true
+        } catch (t: Throwable) {
+            android.util.Log.w("MediaPlaybackService", "becomingNoisyReceiver register error", t)
+        }
+    }
+
+    private fun initCachedNotificationActions() {
+        cachedContentIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        cachedDeleteIntent = PendingIntent.getService(
+            this,
+            5,
+            Intent(this, MediaPlaybackService::class.java).apply { action = ACTION_STOP },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val prevIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, MediaPlaybackService::class.java).apply { action = ACTION_PREVIOUS },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        cachedPrevAction = Notification.Action.Builder(
+            Icon.createWithResource(this, R.drawable.ic_skip_previous),
+            "Previous",
+            prevIntent
+        ).build()
+
+        val playIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, MediaPlaybackService::class.java).apply { action = ACTION_PLAY },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        cachedPlayAction = Notification.Action.Builder(
+            Icon.createWithResource(this, R.drawable.ic_play_arrow),
+            "Play",
+            playIntent
+        ).build()
+
+        val pauseIntent = PendingIntent.getService(
+            this,
+            4,
+            Intent(this, MediaPlaybackService::class.java).apply { action = ACTION_PAUSE },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        cachedPauseAction = Notification.Action.Builder(
+            Icon.createWithResource(this, R.drawable.ic_pause),
+            "Pause",
+            pauseIntent
+        ).build()
+
+        val nextIntent = PendingIntent.getService(
+            this,
+            3,
+            Intent(this, MediaPlaybackService::class.java).apply { action = ACTION_NEXT },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        cachedNextAction = Notification.Action.Builder(
+            Icon.createWithResource(this, R.drawable.ic_skip_next),
+            "Next",
+            nextIntent
+        ).build()
     }
 
     private fun acquireLocks() {
@@ -152,7 +595,7 @@ class MediaPlaybackService : Service() {
                 }
             }
             if (wakeLock?.isHeld == false) {
-                wakeLock?.acquire(4 * 60 * 60 * 1000L) // 4 hours safe timeout
+                wakeLock?.acquire(12 * 60 * 60 * 1000L) // 12 hours safe timeout; renewed by heartbeat
             }
         } catch (e: Exception) {
             e.printStackTrace()
@@ -161,9 +604,14 @@ class MediaPlaybackService : Service() {
         try {
             if (wifiLock == null) {
                 val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-                @Suppress("DEPRECATION")
+                val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
                 wifiLock = wifiManager.createWifiLock(
-                    WifiManager.WIFI_MODE_FULL_HIGH_PERF,
+                    lockMode,
                     "Vibes:PlaybackWifiLock"
                 ).apply {
                     setReferenceCounted(false)
@@ -192,6 +640,7 @@ class MediaPlaybackService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = cachedNotificationManager ?: (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Vibes Music Playback",
@@ -201,8 +650,21 @@ class MediaPlaybackService : Service() {
                 setShowBadge(false)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.createNotificationChannel(channel)
+            ensureJamChannel(this, nm)
+        }
+    }
+
+    private fun refreshBackgroundKeepalive(active: Boolean) {
+        mainHandler.removeCallbacks(idleDetachRunnable)
+        mainHandler.removeCallbacks(keepaliveRunnable)
+        if (active) {
+            isForegroundSessionActive = true
+            acquireLocks()
+            mainHandler.postDelayed(keepaliveRunnable, LOCK_RENEW_INTERVAL_MS)
+        } else {
+            // Keep foreground & locks during song switches / stalls / brief pauses; detach only after 10 min idle
+            mainHandler.postDelayed(idleDetachRunnable, IDLE_PAUSE_DETACH_MS)
         }
     }
 
@@ -250,8 +712,45 @@ class MediaPlaybackService : Service() {
         mediaSession.isActive = true
     }
 
+    private fun startForegroundSync(notification: Notification) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            isForegroundStarted = true
+            isServiceRunningInForeground = true
+        } catch (e: Exception) {
+            android.util.Log.w("MediaPlaybackService", "startForegroundSync error", e)
+            try {
+                val nm = cachedNotificationManager ?: (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                nm.notify(NOTIFICATION_ID, notification)
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun stopForegroundDetachSync() {
+        isForegroundStarted = false
+        isServiceRunningInForeground = false
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_DETACH)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(false)
+            }
+        } catch (_: Exception) {}
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action ?: return START_NOT_STICKY
+        val requireForeground = intent.getBooleanExtra(EXTRA_REQUIRE_FOREGROUND, false)
+        var calledStartFg = false
 
         when (action) {
             ACTION_PLAY -> {
@@ -270,10 +769,18 @@ class MediaPlaybackService : Service() {
                 MainActivity.sendMediaCommand("prev")
             }
             ACTION_STOP -> {
+                if (requireForeground && !isForegroundStarted) {
+                    synchronized(stateLock) {
+                        startForegroundSync(buildNotification())
+                    }
+                    calledStartFg = true
+                }
                 stopForegroundService()
                 return START_NOT_STICKY
             }
             ACTION_UPDATE_METADATA -> {
+                isServiceStopped = false
+                isForegroundSessionActive = true
                 var title = intent.getStringExtra(EXTRA_TITLE) ?: currentTitle
                 var artist = intent.getStringExtra(EXTRA_ARTIST) ?: currentArtist
                 val artUrl = intent.getStringExtra(EXTRA_ARTWORK_URL) ?: currentArtworkUrl
@@ -289,36 +796,116 @@ class MediaPlaybackService : Service() {
                 if (title.isBlank()) title = "Vibes"
                 if (artist.isBlank()) artist = "Playing music"
 
-                val artChanged = artUrl != currentArtworkUrl
-                currentTitle = title
-                currentArtist = artist
-                currentArtworkUrl = artUrl
-                currentDurationSec = dur
+                var artChanged = false
+                var initialNotif: Notification? = null
+                synchronized(stateLock) {
+                    artChanged = artUrl != currentArtworkUrl
+                    currentTitle = title
+                    currentArtist = artist
+                    currentDurationSec = dur
+                    currentArtworkUrl = artUrl
+                    if (artChanged) {
+                        currentArtworkBitmap = null
+                        currentNotificationBitmap = null
+                    }
+                    if (requireForeground || !isForegroundStarted) {
+                        lastNotifKey = buildNotifKeyLocked()
+                        initialNotif = buildNotification()
+                    }
+                }
 
-                // Immediately update metadata & notification so title and artist appear with 0ms latency
-                updateMediaSessionMetadata()
-                updateNotification()
+                // Android O+ requires startForeground() synchronously on every startForegroundService()
+                if (initialNotif != null) {
+                    startForegroundSync(initialNotif!!)
+                    calledStartFg = true
+                }
 
-                // Fetch artwork asynchronously in background
+                refreshBackgroundKeepalive(isPlaying || isTrackLoading)
+
+                stateExecutor.execute {
+                    if (isServiceStopped) return@execute
+                    var notif: Notification? = null
+                    synchronized(stateLock) {
+                        updateMediaSessionMetadata()
+                        val nextKey = buildNotifKeyLocked()
+                        if (nextKey != lastNotifKey) {
+                            lastNotifKey = nextKey
+                            notif = buildNotification()
+                        }
+                    }
+                    if (notif != null && !isServiceStopped) {
+                        postNotification(notif!!)
+                    }
+                }
+
                 if (artChanged) {
                     loadArtworkAsync(artUrl)
                 }
             }
+            ACTION_SET_LOADING -> {
+                isServiceStopped = false
+                isTrackLoading = intent.getBooleanExtra(EXTRA_IS_LOADING, false)
+                var initialNotif: Notification? = null
+                synchronized(stateLock) {
+                    if (requireForeground || isTrackLoading || !isForegroundStarted) {
+                        lastNotifKey = buildNotifKeyLocked()
+                        initialNotif = buildNotification()
+                    }
+                }
+                if (initialNotif != null) {
+                    startForegroundSync(initialNotif!!)
+                    calledStartFg = true
+                }
+                refreshBackgroundKeepalive(isPlaying || isTrackLoading)
+            }
             ACTION_UPDATE_STATE -> {
+                isServiceStopped = false
                 val playing = intent.getBooleanExtra(EXTRA_IS_PLAYING, isPlaying)
                 val pos = intent.getDoubleExtra(EXTRA_POSITION, currentPositionSec)
-                isPlaying = playing
                 isPlayingNow = playing
-                currentPositionSec = pos
-
                 if (playing) {
-                    acquireLocks()
-                } else {
-                    releaseLocks()
+                    isTrackLoading = false
+                    isForegroundSessionActive = true
                 }
 
-                updatePlaybackStateInSession()
-                updateNotification()
+                var initialNotif: Notification? = null
+                synchronized(stateLock) {
+                    isPlaying = playing
+                    currentPositionSec = pos
+                    if (requireForeground || ((playing || isForegroundSessionActive) && !isForegroundStarted)) {
+                        lastNotifKey = buildNotifKeyLocked()
+                        initialNotif = buildNotification()
+                    }
+                }
+
+                if (initialNotif != null) {
+                    startForegroundSync(initialNotif!!)
+                    calledStartFg = true
+                }
+
+                refreshBackgroundKeepalive(playing || isTrackLoading)
+
+                stateExecutor.execute {
+                    if (isServiceStopped) return@execute
+                    var notif: Notification? = null
+                    synchronized(stateLock) {
+                        updatePlaybackStateInSession()
+                        val nextKey = buildNotifKeyLocked()
+                        if (nextKey != lastNotifKey) {
+                            lastNotifKey = nextKey
+                            notif = buildNotification()
+                        }
+                    }
+                    if (notif != null && !isServiceStopped) {
+                        postNotification(notif!!)
+                    }
+                }
+            }
+        }
+
+        if (requireForeground && !calledStartFg && !isServiceStopped) {
+            synchronized(stateLock) {
+                startForegroundSync(buildNotification())
             }
         }
 
@@ -450,19 +1037,38 @@ class MediaPlaybackService : Service() {
     private fun loadArtworkAsync(urlStr: String) {
         currentArtworkTargetUrl = urlStr
         if (urlStr.isBlank()) {
-            currentArtworkBitmap = null
-            updateMediaSessionMetadata()
-            updateNotification()
+            stateExecutor.execute {
+                val notif: Notification
+                synchronized(stateLock) {
+                    currentArtworkBitmap = null
+                    currentNotificationBitmap = null
+                    updateMediaSessionMetadata()
+                    lastNotifKey = buildNotifKeyLocked()
+                    notif = buildNotification()
+                }
+                if (!isServiceStopped) {
+                    postNotification(notif)
+                }
+            }
             return
         }
 
         imageExecutor.execute {
             val bitmap = fetchAndPrepareBitmap(urlStr)
-            mainHandler.post {
-                if (currentArtworkTargetUrl == urlStr) {
-                    currentArtworkBitmap = bitmap
-                    updateMediaSessionMetadata()
-                    updateNotification()
+            val notifBitmap = bitmap?.let { cropAndScaleBitmap(it, 256) }
+            stateExecutor.execute {
+                if (currentArtworkTargetUrl == urlStr && !isServiceStopped) {
+                    val notif: Notification
+                    synchronized(stateLock) {
+                        currentArtworkBitmap = bitmap
+                        currentNotificationBitmap = notifBitmap
+                        updateMediaSessionMetadata()
+                        lastNotifKey = buildNotifKeyLocked()
+                        notif = buildNotification()
+                    }
+                    if (!isServiceStopped) {
+                        postNotification(notif)
+                    }
                 }
             }
         }
@@ -515,7 +1121,7 @@ class MediaPlaybackService : Service() {
     }
 
     private fun buildNotification(): Notification {
-        val contentIntent = PendingIntent.getActivity(
+        val contentIntent = cachedContentIntent ?: PendingIntent.getActivity(
             this,
             0,
             Intent(this, MainActivity::class.java).apply {
@@ -524,48 +1130,50 @@ class MediaPlaybackService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        // Previous Action
-        val prevPendingIntent = PendingIntent.getService(
-            this,
-            1,
-            Intent(this, MediaPlaybackService::class.java).apply { action = ACTION_PREVIOUS },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val prevAction = Notification.Action.Builder(
+        val prevAction = cachedPrevAction ?: Notification.Action.Builder(
             Icon.createWithResource(this, R.drawable.ic_skip_previous),
             "Previous",
-            prevPendingIntent
+            PendingIntent.getService(
+                this,
+                1,
+                Intent(this, MediaPlaybackService::class.java).apply { action = ACTION_PREVIOUS },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
         ).build()
 
-        // Play/Pause Action
-        val playPauseIntent = Intent(this, MediaPlaybackService::class.java).apply {
-            action = if (isPlaying) ACTION_PAUSE else ACTION_PLAY
+        val playPauseAction = if (isPlaying) {
+            cachedPauseAction ?: Notification.Action.Builder(
+                Icon.createWithResource(this, R.drawable.ic_pause),
+                "Pause",
+                PendingIntent.getService(
+                    this,
+                    4,
+                    Intent(this, MediaPlaybackService::class.java).apply { action = ACTION_PAUSE },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            ).build()
+        } else {
+            cachedPlayAction ?: Notification.Action.Builder(
+                Icon.createWithResource(this, R.drawable.ic_play_arrow),
+                "Play",
+                PendingIntent.getService(
+                    this,
+                    2,
+                    Intent(this, MediaPlaybackService::class.java).apply { action = ACTION_PLAY },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            ).build()
         }
-        val playPausePendingIntent = PendingIntent.getService(
-            this,
-            2,
-            playPauseIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val playPauseIcon = if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play_arrow
-        val playPauseTitle = if (isPlaying) "Pause" else "Play"
-        val playPauseAction = Notification.Action.Builder(
-            Icon.createWithResource(this, playPauseIcon),
-            playPauseTitle,
-            playPausePendingIntent
-        ).build()
 
-        // Next Action
-        val nextPendingIntent = PendingIntent.getService(
-            this,
-            3,
-            Intent(this, MediaPlaybackService::class.java).apply { action = ACTION_NEXT },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val nextAction = Notification.Action.Builder(
+        val nextAction = cachedNextAction ?: Notification.Action.Builder(
             Icon.createWithResource(this, R.drawable.ic_skip_next),
             "Next",
-            nextPendingIntent
+            PendingIntent.getService(
+                this,
+                3,
+                Intent(this, MediaPlaybackService::class.java).apply { action = ACTION_NEXT },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
         ).build()
 
         // MediaStyle Notification
@@ -587,8 +1195,9 @@ class MediaPlaybackService : Service() {
             .setContentText(currentArtist.ifEmpty { "Playing music" })
             .setSubText("Vibes")
             .setContentIntent(contentIntent)
+            .setDeleteIntent(cachedDeleteIntent)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setOngoing(isPlaying)
+            .setOngoing(isPlaying || isTrackLoading)
             .setShowWhen(false)
             .addAction(prevAction)
             .addAction(playPauseAction)
@@ -598,71 +1207,46 @@ class MediaPlaybackService : Service() {
             builder.setColorized(true)
         }
 
-        currentArtworkBitmap?.let {
+        (currentNotificationBitmap ?: currentArtworkBitmap)?.let {
             builder.setLargeIcon(it)
         }
 
         return builder.build()
     }
 
-    private fun updateNotification() {
-        val notification = buildNotification()
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-
-        if (isPlaying) {
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                    )
-                } else {
-                    startForeground(NOTIFICATION_ID, notification)
-                }
-                isForegroundStarted = true
-            } catch (e: Exception) {
-                nm.notify(NOTIFICATION_ID, notification)
-            }
-        } else {
-            if (!isForegroundStarted) {
-                try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        startForeground(
-                            NOTIFICATION_ID,
-                            notification,
-                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                        )
-                    } else {
-                        startForeground(NOTIFICATION_ID, notification)
-                    }
-                    isForegroundStarted = true
-                } catch (e: Exception) {
-                    nm.notify(NOTIFICATION_ID, notification)
-                }
-            }
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    stopForeground(STOP_FOREGROUND_DETACH)
-                } else {
-                    @Suppress("DEPRECATION")
-                    stopForeground(false)
-                }
-            } catch (_: Exception) {}
+    private fun postNotification(notification: Notification) {
+        if (isServiceStopped) return
+        try {
+            val nm = cachedNotificationManager ?: (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
             nm.notify(NOTIFICATION_ID, notification)
-        }
+        } catch (_: Exception) {}
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        stopForegroundService()
+        if (!isPlaying && !isPlayingNow && !isTrackLoading) {
+            stopForegroundService()
+        }
     }
 
     private fun stopForegroundService() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { stopForegroundService() }
+            return
+        }
+        isServiceStopped = true
         isPlayingNow = false
+        isTrackLoading = false
+        isForegroundSessionActive = false
         isForegroundStarted = false
-        currentArtworkBitmap = null
-        currentArtworkTargetUrl = ""
+        isServiceRunningInForeground = false
+        mainHandler.removeCallbacksAndMessages(null)
+        synchronized(stateLock) {
+            currentArtworkBitmap = null
+            currentNotificationBitmap = null
+            currentArtworkTargetUrl = ""
+            lastNotifKey = null
+        }
         releaseLocks()
         try {
             MainActivity.sendMediaCommand("pause")
@@ -676,7 +1260,7 @@ class MediaPlaybackService : Service() {
             }
         } catch (_: Exception) {}
         try {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val nm = cachedNotificationManager ?: (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
             nm.cancel(NOTIFICATION_ID)
         } catch (_: Exception) {}
         if (::mediaSession.isInitialized) {
@@ -691,8 +1275,19 @@ class MediaPlaybackService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         isPlayingNow = false
+        isTrackLoading = false
+        isForegroundSessionActive = false
+        isServiceRunningInForeground = false
+        mainHandler.removeCallbacksAndMessages(null)
+        if (noisyReceiverRegistered) {
+            noisyReceiverRegistered = false
+            try {
+                unregisterReceiver(becomingNoisyReceiver)
+            } catch (_: Exception) {}
+        }
         releaseLocks()
         imageExecutor.shutdown()
+        stateExecutor.shutdown()
         if (::mediaSession.isInitialized) {
             mediaSession.isActive = false
             mediaSession.release()

@@ -6,7 +6,9 @@ import { settings } from './settings.svelte';
 import { savedStore } from './savedStore.svelte';
 import { likedStore } from './likedStore.svelte';
 import { feedStore } from './feedStore.svelte';
+import { tasteProfile } from './recommendation/tasteProfile.svelte';
 import { networkStore } from './networkStore.svelte';
+import { navigationStore } from './navigationStore.svelte';
 
 class PlayerState {
   currentSong = $state<Song | null>(null);
@@ -43,12 +45,17 @@ class PlayerState {
   activeLyricIndex = $state<number>(-1);
   isLoadingLyrics = $state<boolean>(false);
 
-  // Similar Songs Radio Queue (for continuous playback when playing from search)
+  // Similar Songs Radio Queue (for continuous playback when playing from search & Similar panel discovery)
   similarSongs = $state<Song[]>([]);
+  similarSeedId = $state<string | null>(null);
   similarContinuationToken = $state<string | null>(null);
   isLoadingSimilar = $state<boolean>(false);
   isLoadingMoreSimilar = $state<boolean>(false);
+  isSimilarPanelOpen = $state<boolean>(false);
   private similarPromise: Promise<void> | null = null;
+  private similarRequestId = 0;
+  private recentSearchIds: string[] = [];
+  private searchPlayHistory: Song[] = [];
 
   audio: HTMLAudioElement | null = null;
   onPlaybackChange: ((type: 'play' | 'pause' | 'seek', payload: any) => void) | null = null;
@@ -71,9 +78,18 @@ class PlayerState {
   private currentBlobUrl: string | null = null;
   private isRecoveringStream = false;
   private recoveryTimeout: ReturnType<typeof setTimeout> | null = null;
+  private recoveryAttempts = 0;
+  private readonly MAX_RECOVERY_ATTEMPTS = 5;
   private lastKnownPosition = 0;
   private stalledCheckTimer: ReturnType<typeof setTimeout> | null = null;
   private wasPlayingBeforeInterruption = false;
+  private streamNeedsRefreshOnStall = false;
+  private recordedPlaySongId: string | null = null;
+  private stateSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastSyncedPlayingState: boolean | null = null;
+  private lastSyncedStateAt = 0;
+  private playRequestId = 0;
+  private loadedSongId: string | null = null;
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -102,31 +118,33 @@ class PlayerState {
 
       this.initAudio();
       this.initMediaBridge();
+      tasteProfile.attachPlaybackChecker(() => this.isPlaying);
 
-      window.addEventListener('online', () => {
-        console.log('[Player Network] Online event');
-        if (this.currentSong && !this.isCached) {
-          if (this.isLoading || this.wasPlayingBeforeInterruption || (!this.isPlaying && this.lastKnownPosition > 0)) {
-            console.log('[Player Network] Auto-recovering interrupted stream at position', this.lastKnownPosition);
-            this.recoverStreamPlayback(this.lastKnownPosition);
-          }
-        }
-        if (this.currentSong && (!this.lyrics.synced && !this.lyrics.plain)) {
-          this.fetchLyrics(this.currentSong);
-        }
-      });
+      const onNetworkOnline = () => {
+        this.handleNetworkReconnected();
+      };
+
+      window.addEventListener('online', onNetworkOnline);
 
       window.addEventListener('offline', () => {
         console.warn('[Player Network] Offline event');
-        if (this.isPlaying) {
+        if (this.isPlaying || this.isLoading) {
           this.wasPlayingBeforeInterruption = true;
-          this.lastKnownPosition = this.currentTime;
+          if (this.currentTime > 0) {
+            this.lastKnownPosition = this.currentTime;
+          }
         }
       });
 
-      window.addEventListener('vibes:network-online', () => {
-        if (this.currentSong && !this.isCached && (this.isLoading || this.wasPlayingBeforeInterruption)) {
-          this.recoverStreamPlayback(this.lastKnownPosition || this.currentTime);
+      window.addEventListener('vibes:network-online', onNetworkOnline);
+
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && this.audio) {
+          const actuallyPlaying = !this.audio.paused && !this.audio.ended;
+          if (this.isPlaying !== actuallyPlaying && !this.isRecoveringStream) {
+            this.isPlaying = actuallyPlaying;
+            this.scheduleMediaStateSync();
+          }
         }
       });
       try {
@@ -197,17 +215,21 @@ class PlayerState {
     });
 
     this.audio.addEventListener('playing', () => {
+      tasteProfile.notifyPlaybackTransition();
       this.isPlaying = true;
       this.isLoading = false;
+      this.notifyNativeLoadingState(false);
       this.wasPlayingBeforeInterruption = false;
+      this.recoveryAttempts = 0;
       this.clearStallWatchdog();
       if (this.audio && !isNaN(this.audio.currentTime) && this.audio.currentTime > 0) {
         this.lastKnownPosition = this.audio.currentTime;
       }
-      if (this.currentSong) {
+      if (this.currentSong && this.recordedPlaySongId !== this.currentSong.id) {
+        this.recordedPlaySongId = this.currentSong.id;
         feedStore.recordPlay(this.currentSong);
       }
-      this.syncMediaNotification('state');
+      this.scheduleMediaStateSync();
       // Predictive prefetch of next track in queue for instant 0ms transition
       if (this.userQueue.length > 0) {
         this.prefetchStream(this.userQueue[0]);
@@ -217,10 +239,11 @@ class PlayerState {
     });
 
     this.audio.addEventListener('pause', () => {
+      tasteProfile.notifyPlaybackTransition();
       if (!this.isRecoveringStream) {
         this.isPlaying = false;
       }
-      this.syncMediaNotification('state');
+      this.scheduleMediaStateSync();
     });
 
     this.audio.addEventListener('waiting', () => {
@@ -235,14 +258,20 @@ class PlayerState {
 
     this.audio.addEventListener('canplay', () => {
       this.isLoading = false;
+      this.notifyNativeLoadingState(false);
       this.clearStallWatchdog();
     });
 
     this.audio.addEventListener('ended', () => {
+      if (!this.loadedSongId || this.loadedSongId !== this.currentSong?.id) return;
+      this.notifyNativeLoadingState(true);
       this.handleSongEnd();
     });
 
     this.audio.addEventListener('error', async (e) => {
+      if (!this.loadedSongId || this.loadedSongId !== this.currentSong?.id || !this.audio?.src) {
+        return;
+      }
       const audioErr = this.audio?.error;
       console.error('[Audio Error]', e, 'Code:', audioErr?.code, 'Message:', audioErr?.message);
       this.clearStallWatchdog();
@@ -421,25 +450,92 @@ class PlayerState {
     }
   }
 
-  async loadSimilarQueue(songId: string) {
+  private pushRecentSearchId(songId: string) {
     if (!songId) return;
+    this.recentSearchIds = [songId, ...this.recentSearchIds.filter((id) => id !== songId)].slice(0, 25);
+  }
+
+  private pushSearchHistory(song: Song | null | undefined) {
+    if (!song || !song.id) return;
+    const last = this.searchPlayHistory[this.searchPlayHistory.length - 1];
+    if (last?.id === song.id) return;
+    this.searchPlayHistory = [...this.searchPlayHistory.slice(-39), song];
+  }
+
+  ensureSimilarLoaded(songId?: string) {
+    const targetId = songId || this.currentSong?.id;
+    if (!targetId) return;
+    if (this.similarSeedId !== targetId || (this.similarSongs.length === 0 && !this.isLoadingSimilar)) {
+      this.loadSimilarQueue(targetId);
+    }
+  }
+
+  private syncSimilarForTrackChange(songId: string) {
+    if (this.similarSeedId !== songId) {
+      this.similarRequestId++;
+      this.similarSeedId = null;
+      this.similarSongs = [];
+      this.similarContinuationToken = null;
+      this.isLoadingSimilar = false;
+    }
+    if (this.isSimilarPanelOpen) {
+      this.loadSimilarQueue(songId);
+    }
+  }
+
+  async loadSimilarQueue(songId: string, force = false) {
+    if (!songId) return;
+    if (!force && this.similarSeedId === songId && (this.similarSongs.length > 0 || this.isLoadingSimilar)) {
+      if (
+        this.currentContext.type === 'search' &&
+        this.currentSong?.id === songId &&
+        this.queue.length <= 1 &&
+        this.similarSongs.length > 0 &&
+        !this.isUserQueuePlaying &&
+        !this.jamDelegate?.isGuest()
+      ) {
+        this.queue = [this.currentSong, ...this.similarSongs];
+        this.queueIndex = 0;
+        this.currentContext.songs = [...this.queue];
+      }
+      return;
+    }
+
+    const reqId = ++this.similarRequestId;
+    if (this.similarSeedId !== songId) {
+      this.similarSongs = [];
+    }
+    this.similarSeedId = songId;
     this.isLoadingSimilar = true;
     this.similarContinuationToken = null;
+
     const currentPromise = (async () => {
       try {
         const res = await invoke<SearchPage>('get_similar_songs', { videoId: songId });
-        const recs = (res.songs || []).filter((s) => s.id !== songId);
+        if (reqId !== this.similarRequestId || this.currentSong?.id !== songId) {
+          return;
+        }
+
+        const rawRecs = (res.songs || []).filter((s) => s.id !== songId);
+        const recentSet = new Set(this.recentSearchIds);
+        const fresh = rawRecs.filter((s) => !recentSet.has(s.id));
+        const revisited = rawRecs.filter((s) => recentSet.has(s.id));
+        const recs = fresh.length > 0 ? [...fresh, ...revisited] : rawRecs;
+
         this.similarSongs = recs;
         this.similarContinuationToken = res.continuation_token ?? null;
 
-        // If in 'search' context and currently playing this song, queue the recommendations
-        if (this.currentContext.type === 'search' && this.currentSong?.id === songId) {
+        // If in 'search' context and currently playing this song directly (not explicit user queue), sync radio queue
+        if (
+          this.currentContext.type === 'search' &&
+          this.currentSong?.id === songId &&
+          !this.isUserQueuePlaying &&
+          !this.jamDelegate?.isGuest()
+        ) {
           this.queue = [this.currentSong, ...recs];
           this.queueIndex = 0;
           this.currentContext.songs = [...this.queue];
-          if (!this.jamDelegate?.isGuest()) {
-            this.jamDelegate?.onHostQueueChanged?.(this.queue, this.queueIndex);
-          }
+          this.jamDelegate?.onHostQueueChanged?.(this.queue, this.queueIndex);
         }
 
         // Prefetch stream for the very next recommended track
@@ -447,10 +543,14 @@ class PlayerState {
           this.prefetchStream(recs[0]);
         }
       } catch (err) {
-        console.error('[Similar Queue Error]', err);
-        this.similarSongs = [];
+        if (reqId === this.similarRequestId) {
+          console.error('[Similar Queue Error]', err);
+          this.similarSongs = [];
+        }
       } finally {
-        this.isLoadingSimilar = false;
+        if (reqId === this.similarRequestId) {
+          this.isLoadingSimilar = false;
+        }
       }
     })();
     this.similarPromise = currentPromise;
@@ -459,9 +559,11 @@ class PlayerState {
 
   async loadMoreSimilar() {
     if (!this.similarContinuationToken || this.isLoadingMoreSimilar || this.isLoadingSimilar) return;
+    const seedAtStart = this.similarSeedId;
     this.isLoadingMoreSimilar = true;
     try {
-      const existing = new Set(this.queue.map((s) => s.id));
+      const existing = new Set(this.similarSongs.map((s) => s.id));
+      if (this.currentSong?.id) existing.add(this.currentSong.id);
       let collected: Song[] = [];
       let token: string | null = this.similarContinuationToken;
       let depth = 0;
@@ -478,9 +580,11 @@ class PlayerState {
         }
       }
 
+      if (seedAtStart !== this.similarSeedId) return;
+
       if (collected.length > 0) {
         this.similarSongs = [...this.similarSongs, ...collected];
-        if (this.currentContext.type === 'search') {
+        if (this.currentContext.type === 'search' && !this.isUserQueuePlaying) {
           this.queue = [...this.queue, ...collected];
           this.currentContext.songs = [...this.queue];
           if (!this.jamDelegate?.isGuest()) {
@@ -503,7 +607,8 @@ class PlayerState {
     fromSync = false,
     syncStartPosition?: number,
     autoPlay = true,
-    fromUserQueue = false
+    fromUserQueue = false,
+    skipSearchHistory = false
   ) {
     if (!fromSync && this.jamDelegate?.isGuest()) {
       const intercepted = this.jamDelegate.onUserPlay?.(
@@ -523,10 +628,29 @@ class PlayerState {
     if (!this.audio) this.initAudio();
     if (!this.audio) return;
 
+    const previousSong = this.currentSong;
+
     // Update context & queue if explicitly provided
     if (context) {
       this.isUserQueuePlaying = false;
       if (context.type === 'search') {
+        const continuingSearchRadio =
+          !fromSync &&
+          this.currentContext.type === 'search' &&
+          context.title === 'Similar Vibes' &&
+          previousSong &&
+          previousSong.id !== song.id;
+
+        if (continuingSearchRadio) {
+          if (!skipSearchHistory) {
+            this.pushSearchHistory(previousSong);
+          }
+          this.pushRecentSearchId(song.id);
+        } else {
+          this.searchPlayHistory = [];
+          this.recentSearchIds = song.id ? [song.id] : [];
+        }
+
         // When played from search: Queue is seeded with current song and immediately populated with similar tracks!
         this.currentContext = {
           type: 'search',
@@ -537,6 +661,8 @@ class PlayerState {
         this.queueIndex = 0;
         this.loadSimilarQueue(song.id);
       } else {
+        this.searchPlayHistory = [];
+        this.recentSearchIds = [];
         const songsList = context.songs && context.songs.length > 0 ? [...context.songs] : [song];
         this.currentContext = {
           type: context.type,
@@ -551,6 +677,7 @@ class PlayerState {
           const foundIdx = this.queue.findIndex((s) => s.id === song.id);
           this.queueIndex = foundIdx !== -1 ? foundIdx : 0;
         }
+        this.syncSimilarForTrackChange(song.id);
       }
       if (!fromSync) {
         this.jamDelegate?.onHostQueueChanged?.(this.queue, this.queueIndex);
@@ -561,52 +688,109 @@ class PlayerState {
         this.queue = [song];
         this.queueIndex = 0;
       }
+      if (this.currentContext.type === 'search') {
+        this.pushRecentSearchId(song.id);
+        this.loadSimilarQueue(song.id);
+      } else {
+        this.syncSimilarForTrackChange(song.id);
+      }
     } else {
       this.isUserQueuePlaying = false;
-      // Retain current context & queue
-      const existingIdx = this.queue.findIndex((s) => s.id === song.id);
-      if (existingIdx !== -1) {
-        this.queueIndex = existingIdx;
-      } else {
-        this.queue.push(song);
-        this.queueIndex = this.queue.length - 1;
-        if (this.currentContext.type === 'search') {
-          this.currentContext.songs.push(song);
+      if (this.currentContext.type === 'search') {
+        if (!fromSync && previousSong && previousSong.id !== song.id) {
+          if (!skipSearchHistory) {
+            this.pushSearchHistory(previousSong);
+          }
+          this.pushRecentSearchId(song.id);
         }
+        if (fromSync) {
+          const existingIdx = this.queue.findIndex((s) => s.id === song.id);
+          if (existingIdx !== -1) {
+            this.queueIndex = existingIdx;
+          } else {
+            this.queue.push(song);
+            this.queueIndex = this.queue.length - 1;
+          }
+          this.syncSimilarForTrackChange(song.id);
+        } else {
+          this.queue = [song];
+          this.queueIndex = 0;
+          this.currentContext.songs = [song];
+          this.loadSimilarQueue(song.id);
+        }
+      } else {
+        // Retain current playlist/liked/saved context & queue
+        const existingIdx = this.queue.findIndex((s) => s.id === song.id);
+        if (existingIdx !== -1) {
+          this.queueIndex = existingIdx;
+        } else {
+          this.queue.push(song);
+          this.queueIndex = this.queue.length - 1;
+        }
+        this.syncSimilarForTrackChange(song.id);
       }
       if (!fromSync) {
         this.jamDelegate?.onHostQueueChanged?.(this.queue, this.queueIndex);
       }
     }
 
-    // Check if clicked the same song
-    if (this.currentSong?.id === song.id && this.audio.src) {
-      if (this.audio.error || (this.isLoading && !this.isCached)) {
-        this.recoverStreamPlayback(this.currentTime || this.lastKnownPosition);
-        return;
-      }
+    const reqId = ++this.playRequestId;
+    this.recoveryAttempts = 0;
+    this.isRecoveringStream = false;
+    this.clearStallWatchdog();
+    if (this.recoveryTimeout) {
+      clearTimeout(this.recoveryTimeout);
+      this.recoveryTimeout = null;
+    }
+
+    const isSameLoadedSong =
+      this.currentSong?.id === song.id &&
+      this.loadedSongId === song.id &&
+      Boolean(this.audio.src) &&
+      !this.audio.error &&
+      this.audio.readyState > 0;
+
+    // Fast path when tapping/seeking the already loaded, healthy track
+    if (isSameLoadedSong) {
       if (syncStartPosition !== undefined && syncStartPosition > 0) {
         this.audio.currentTime = syncStartPosition;
         this.currentTime = syncStartPosition;
       }
       if (autoPlay) {
-        this.audio.play().catch(() => {
-          this.recoverStreamPlayback(this.currentTime || this.lastKnownPosition);
-        });
-        this.isPlaying = true;
+        try {
+          await this.audio.play();
+          if (reqId !== this.playRequestId) return;
+          this.isPlaying = true;
+          this.isLoading = false;
+          this.syncMediaNotification('state');
+          if (!fromSync && this.onPlaybackChange) {
+            this.onPlaybackChange('play', {
+              song: this.currentSong,
+              context: this.currentContext,
+              position: this.audio.currentTime,
+            });
+          }
+          return;
+        } catch {
+          if (reqId !== this.playRequestId) return;
+          // Fall through to full stream refresh if play() rejected
+          this.loadedSongId = null;
+          this.streamCache.delete(song.id);
+          invoke('invalidate_stream', { videoId: song.id }).catch(() => {});
+        }
       } else {
         this.audio.pause();
         this.isPlaying = false;
+        this.syncMediaNotification('state');
+        if (!fromSync && this.onPlaybackChange) {
+          this.onPlaybackChange('pause', {
+            song: this.currentSong,
+            context: this.currentContext,
+            position: this.audio.currentTime,
+          });
+        }
+        return;
       }
-      this.syncMediaNotification('state');
-      if (!fromSync && this.onPlaybackChange) {
-        this.onPlaybackChange(autoPlay ? 'play' : 'pause', {
-          song: this.currentSong,
-          context: this.currentContext,
-          position: this.audio.currentTime,
-        });
-      }
-      return;
     }
 
     const safeSong: Song = {
@@ -618,7 +802,19 @@ class PlayerState {
       thumb: song.thumb || ''
     };
 
+    const isRetryingSameSong = previousSong?.id === safeSong.id;
+
+    // Halt any outgoing track immediately so old ended/error events cannot fire mid-load
+    this.notifyNativeLoadingState(true);
+    this.loadedSongId = null;
+    if (!this.audio.paused) {
+      this.audio.pause();
+    }
+    this.isPlaying = false;
     this.currentSong = safeSong;
+    this.recordedPlaySongId = null;
+    this.lastSyncedPlayingState = null;
+    this.recoveryAttempts = 0;
     this.syncMediaNotification('metadata');
     this.isLoading = true;
     this.autoCachedCurrent = false;
@@ -638,41 +834,44 @@ class PlayerState {
     this.fetchLyrics(safeSong);
 
     try {
-      // 1. Check ultra-fast in-memory stream cache
+      if (isRetryingSameSong) {
+        this.streamCache.delete(safeSong.id);
+        await invoke('invalidate_stream', { videoId: safeSong.id }).catch(() => {});
+        if (reqId !== this.playRequestId) return;
+      }
+
+      // 1. Check ultra-fast in-memory stream cache (2h window avoids stale CDN URLs on long sessions)
       let streamRes: StreamResult | null = null;
       const cached = this.streamCache.get(safeSong.id);
-      if (cached && Date.now() - cached.timestamp < 3.5 * 60 * 60 * 1000) {
+      if (cached && Date.now() - cached.timestamp < 2 * 60 * 60 * 1000) {
         streamRes = cached.result;
       }
 
       if (!streamRes) {
-        streamRes = await invoke<StreamResult>('get_stream', { 
-          song: safeSong, 
-          autoSave: false 
+        streamRes = await invoke<StreamResult>('get_stream', {
+          song: safeSong,
+          autoSave: false,
+          forceRefresh: isRetryingSameSong,
         });
+        if (reqId !== this.playRequestId) return;
         this.streamCache.set(safeSong.id, { result: streamRes, timestamp: Date.now() });
       }
 
+      if (reqId !== this.playRequestId || this.currentSong?.id !== safeSong.id) return;
+
       this.isCached = streamRes.is_cached;
 
-      if (streamRes.is_cached) {
-        if (this.currentBlobUrl) {
-          URL.revokeObjectURL(this.currentBlobUrl);
-          this.currentBlobUrl = null;
-        }
-        if (streamRes.local_path) {
-          this.audio.src = convertFileSrc(streamRes.local_path);
-        } else {
-          this.audio.src = streamRes.url;
-        }
+      if (this.currentBlobUrl) {
+        URL.revokeObjectURL(this.currentBlobUrl);
+        this.currentBlobUrl = null;
+      }
+
+      if (streamRes.is_cached && streamRes.local_path) {
+        this.audio.src = convertFileSrc(streamRes.local_path);
       } else {
-        if (this.currentBlobUrl) {
-          URL.revokeObjectURL(this.currentBlobUrl);
-          this.currentBlobUrl = null;
-        }
-        // Direct stream from Google CDN
         this.audio.src = streamRes.url;
       }
+      this.loadedSongId = safeSong.id;
 
       if (syncStartPosition !== undefined && syncStartPosition > 0) {
         this.audio.currentTime = syncStartPosition;
@@ -682,40 +881,63 @@ class PlayerState {
       if (autoPlay) {
         try {
           await this.audio.play();
+          if (reqId !== this.playRequestId) return;
           this.isPlaying = true;
+          this.isLoading = false;
+          this.notifyNativeLoadingState(false);
         } catch (playErr) {
+          if (reqId !== this.playRequestId) return;
           console.warn('[Audio Play Promise Rejected]', playErr);
-          // If playback failed on a cached source, immediately recover via online stream
-          if (this.isCached || this.currentBlobUrl) {
-            this.isCached = false;
-            if (this.currentBlobUrl) {
-              URL.revokeObjectURL(this.currentBlobUrl);
-              this.currentBlobUrl = null;
-            }
-            const freshRes = await invoke<StreamResult>('get_online_stream', { song });
-            this.audio.src = freshRes.url;
-            await this.audio.play();
-            this.isPlaying = true;
-          } else {
-            throw playErr;
+          this.isCached = false;
+          this.streamCache.delete(safeSong.id);
+          if (this.currentBlobUrl) {
+            URL.revokeObjectURL(this.currentBlobUrl);
+            this.currentBlobUrl = null;
           }
+          const freshRes = await invoke<StreamResult>('get_online_stream', {
+            song: safeSong,
+            forceRefresh: true,
+          });
+          if (reqId !== this.playRequestId || this.currentSong?.id !== safeSong.id) return;
+          this.streamCache.set(safeSong.id, { result: freshRes, timestamp: Date.now() });
+          this.audio.src = freshRes.url;
+          this.audio.load();
+          this.loadedSongId = safeSong.id;
+          if (syncStartPosition !== undefined && syncStartPosition > 0) {
+            this.audio.currentTime = syncStartPosition;
+          }
+          await this.audio.play();
+          if (reqId !== this.playRequestId) return;
+          this.isPlaying = true;
+          this.isLoading = false;
+          this.notifyNativeLoadingState(false);
         }
       } else {
         this.audio.pause();
         this.isPlaying = false;
+        this.isLoading = false;
+        this.notifyNativeLoadingState(false);
       }
 
       this.syncMediaNotification('state');
       if (!fromSync && this.onPlaybackChange && this.currentSong) {
-        this.onPlaybackChange('play', {
+        this.onPlaybackChange(autoPlay ? 'play' : 'pause', {
           song: this.currentSong,
           context: this.currentContext,
           position: this.currentTime,
         });
       }
     } catch (err) {
-      console.error('Failed to get stream:', err);
-      this.isLoading = false;
+      if (reqId === this.playRequestId) {
+        console.error('Failed to get stream:', err);
+        this.loadedSongId = null;
+        this.isLoading = false;
+        this.notifyNativeLoadingState(false);
+        this.isPlaying = false;
+        if (!fromSync && autoPlay) {
+          navigationStore.showToastNotification('Could not start track · Tap to retry', 1600, 'error');
+        }
+      }
     }
   }
 
@@ -738,24 +960,33 @@ class PlayerState {
     );
   }
 
-  pause(fromSync = false) {
+  pause(fromSync = false, notify = false) {
     if (!fromSync && this.jamDelegate?.isGuest()) {
       if (this.jamDelegate.onUserToggle?.()) return;
     }
     if (!this.audio) return;
     this.audio.pause();
     this.isPlaying = false;
-    setTimeout(() => this.syncMediaNotification('state'), 0);
+    if (!fromSync && notify) {
+      navigationStore.showToastNotification('Paused', 1100, 'neutral');
+    }
+    this.scheduleMediaStateSync();
     if (!fromSync && this.onPlaybackChange) {
       this.onPlaybackChange('pause', { position: this.currentTime });
     }
   }
 
-  resume(fromSync = false) {
+  resume(fromSync = false, notify = false) {
     if (!fromSync && this.jamDelegate?.isGuest()) {
       if (this.jamDelegate.onUserToggle?.()) return;
     }
     if (!this.audio || !this.currentSong) return;
+    if (this.loadedSongId !== this.currentSong.id || !this.audio.src || this.audio.readyState === 0) {
+      if (!this.isLoading) {
+        void this.play(this.currentSong);
+      }
+      return;
+    }
     if (this.audio.error || (this.isLoading && !this.isCached)) {
       this.recoverStreamPlayback(this.currentTime || this.lastKnownPosition);
       return;
@@ -765,7 +996,10 @@ class PlayerState {
       this.recoverStreamPlayback(this.currentTime || this.lastKnownPosition);
     });
     this.isPlaying = true;
-    setTimeout(() => this.syncMediaNotification('state'), 0);
+    if (!fromSync && notify) {
+      navigationStore.showToastNotification('Playing', 1100, 'neutral');
+    }
+    this.scheduleMediaStateSync();
     if (!fromSync && this.onPlaybackChange) {
       this.onPlaybackChange('play', {
         song: this.currentSong,
@@ -775,11 +1009,81 @@ class PlayerState {
     }
   }
 
-  togglePlay() {
+  togglePlay(notify = true) {
     if (this.isPlaying) {
-      this.pause();
+      this.pause(false, notify);
     } else {
-      this.resume();
+      this.resume(false, notify);
+    }
+  }
+
+  dismissCurrentSong() {
+    this.playRequestId += 1;
+    this.clearStallWatchdog();
+    if (this.recoveryTimeout) {
+      clearTimeout(this.recoveryTimeout);
+      this.recoveryTimeout = null;
+    }
+    this.isRecoveringStream = false;
+    this.wasPlayingBeforeInterruption = false;
+    this.loadedSongId = null;
+    this.notifyNativeLoadingState(false);
+
+    if (this.audio) {
+      try {
+        this.audio.pause();
+        this.audio.removeAttribute('src');
+        this.audio.load();
+      } catch {
+        // ignore audio reset error
+      }
+    }
+
+    if (this.currentBlobUrl) {
+      try {
+        URL.revokeObjectURL(this.currentBlobUrl);
+      } catch {
+        // ignore revoke error
+      }
+      this.currentBlobUrl = null;
+    }
+
+    this.currentSong = null;
+    this.isPlaying = false;
+    this.isLoading = false;
+    this.isCached = false;
+    this.isLiked = false;
+    this.currentTime = 0;
+    this.duration = 0;
+    this.lastKnownPosition = 0;
+    this.queue = [];
+    this.queueIndex = -1;
+    this.userQueue = [];
+    this.isUserQueuePlaying = false;
+    this.showLyrics = false;
+    this.lyrics = { synced: null, plain: null };
+    this.parsedLyrics = [];
+    this.activeLyricIndex = -1;
+    this.lastSyncedPlayingState = null;
+
+    if (typeof window !== 'undefined') {
+      if ('mediaSession' in navigator) {
+        try {
+          navigator.mediaSession.playbackState = 'none';
+          navigator.mediaSession.metadata = null;
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        (window as any).AndroidMediaNotification?.stopNotification?.();
+      } catch {
+        // ignore
+      }
+    }
+
+    if (!this.jamDelegate?.isGuest() && this.onPlaybackChange) {
+      this.onPlaybackChange('pause', { position: 0 });
     }
   }
 
@@ -814,6 +1118,7 @@ class PlayerState {
     if (typeof window !== 'undefined') {
       localStorage.setItem('vibes_muted', String(this.isMuted));
     }
+    navigationStore.showToastNotification(this.isMuted ? 'Muted' : 'Unmuted', 1100, 'neutral');
   }
 
   async toggleLike() {
@@ -841,8 +1146,10 @@ class PlayerState {
         await invoke('delete_cache', { id: this.currentSong.id });
         this.isCached = false;
         await savedStore.refresh();
+        navigationStore.showToastNotification('Removed download', 1300, 'neutral');
       } catch (err) {
         console.error('Failed to remove cache:', err);
+        navigationStore.showToastNotification('Remove failed', 1500, 'error');
       }
       return;
     }
@@ -852,8 +1159,10 @@ class PlayerState {
       await invoke('download_song', { song: this.currentSong });
       this.isCached = true;
       await savedStore.refresh();
+      navigationStore.showToastNotification('Saved offline', 1500, 'accent');
     } catch (err) {
       console.error('Failed to download song:', err);
+      navigationStore.showToastNotification('Download failed', 1600, 'error');
     } finally {
       this.isDownloading = false;
     }
@@ -894,6 +1203,7 @@ class PlayerState {
   removeFromUserQueue(index: number) {
     if (index >= 0 && index < this.userQueue.length) {
       this.userQueue.splice(index, 1);
+      navigationStore.showToastNotification('Removed from queue', 1200, 'neutral');
     }
   }
 
@@ -911,66 +1221,91 @@ class PlayerState {
     this.queueIndex = newIndex;
   }
 
-  async next() {
+  async next(notify = true) {
     if (this.jamDelegate?.isGuest()) {
-      if (this.jamDelegate.onUserNext?.()) return;
+      if (this.jamDelegate.onUserNext?.()) {
+        if (notify) navigationStore.showToastNotification('Next track', 1200, 'neutral');
+        return;
+      }
     }
 
     // 1. If user has explicit queued songs, play the next one!
     if (this.userQueue.length > 0) {
       const nextSong = this.userQueue.shift();
       if (nextSong) {
+        if (notify) navigationStore.showToastNotification('Next track', 1200, 'neutral');
         this.play(nextSong, undefined, undefined, false, undefined, true, true);
         return;
       }
     }
 
+    const songBeforeAwait = this.currentSong?.id;
+
     // If playing from search and similar queue is still loading, await the initial recommendations
     if (this.currentContext.type === 'search' && this.queue.length <= 1 && this.similarPromise) {
       await this.similarPromise;
+      if (this.currentSong?.id !== songBeforeAwait) return;
     }
 
-    if (this.queue.length === 0) return;
+    if (this.queue.length === 0) {
+      if (notify) navigationStore.showToastNotification('End of queue', 1200, 'neutral');
+      return;
+    }
 
     if (this.isShuffle) {
       if (this.queue.length === 1) {
         this.seek(0);
         this.audio?.play();
+        if (notify) navigationStore.showToastNotification('Restarted', 1100, 'neutral');
         return;
       }
       let nextIdx = Math.floor(Math.random() * this.queue.length);
       if (nextIdx === this.queueIndex) {
         nextIdx = (nextIdx + 1) % this.queue.length;
       }
+      if (notify) navigationStore.showToastNotification('Next track', 1200, 'neutral');
       this.play(this.queue[nextIdx]);
     } else if (this.queueIndex < this.queue.length - 1) {
       if (this.currentContext.type === 'search' && this.queueIndex >= this.queue.length - 3) {
         this.loadMoreSimilar();
       }
+      if (notify) navigationStore.showToastNotification('Next track', 1200, 'neutral');
       this.play(this.queue[this.queueIndex + 1]);
     } else if (this.currentContext.type === 'search' && this.similarContinuationToken) {
       await this.loadMoreSimilar();
+      if (this.currentSong?.id !== songBeforeAwait) return;
       if (this.queueIndex < this.queue.length - 1) {
+        if (notify) navigationStore.showToastNotification('Next track', 1200, 'neutral');
         this.play(this.queue[this.queueIndex + 1]);
+      } else if (notify) {
+        navigationStore.showToastNotification('End of queue', 1200, 'neutral');
       }
+    } else if (notify) {
+      navigationStore.showToastNotification('End of queue', 1200, 'neutral');
     }
   }
 
-  prev() {
+  prev(notify = true) {
     if (this.jamDelegate?.isGuest()) {
-      if (this.jamDelegate.onUserPrev?.()) return;
+      if (this.jamDelegate.onUserPrev?.()) {
+        if (notify) navigationStore.showToastNotification('Previous track', 1200, 'neutral');
+        return;
+      }
     }
     if (this.currentTime > 3) {
       this.seek(0);
+      if (notify) navigationStore.showToastNotification('Restarted', 1100, 'neutral');
       return;
     }
     if (this.isUserQueuePlaying) {
       this.isUserQueuePlaying = false;
       if (this.queueIndex >= 0 && this.queueIndex < this.queue.length) {
+        if (notify) navigationStore.showToastNotification('Previous track', 1200, 'neutral');
         this.play(this.queue[this.queueIndex]);
         return;
       }
       this.seek(0);
+      if (notify) navigationStore.showToastNotification('At start', 1100, 'neutral');
       return;
     }
     if (this.isShuffle && this.queue.length > 1) {
@@ -978,11 +1313,20 @@ class PlayerState {
       if (prevIdx === this.queueIndex) {
         prevIdx = (prevIdx + this.queue.length - 1) % this.queue.length;
       }
+      if (notify) navigationStore.showToastNotification('Previous track', 1200, 'neutral');
       this.play(this.queue[prevIdx]);
+    } else if (this.currentContext.type === 'search' && this.queueIndex <= 0 && this.searchPlayHistory.length > 0) {
+      const prevSong = this.searchPlayHistory.pop();
+      if (prevSong) {
+        if (notify) navigationStore.showToastNotification('Previous track', 1200, 'neutral');
+        this.play(prevSong, undefined, undefined, false, undefined, true, false, true);
+      }
     } else if (this.queueIndex > 0) {
+      if (notify) navigationStore.showToastNotification('Previous track', 1200, 'neutral');
       this.play(this.queue[this.queueIndex - 1]);
     } else {
       this.seek(0);
+      if (notify) navigationStore.showToastNotification('At start', 1100, 'neutral');
     }
   }
 
@@ -1015,7 +1359,7 @@ class PlayerState {
         });
       }
     } else {
-      this.next();
+      this.next(false);
     }
   }
 
@@ -1024,6 +1368,11 @@ class PlayerState {
     else if (this.repeatMode === 'one') this.repeatMode = 'shuffle';
     else this.repeatMode = 'off';
     const mode = this.repeatMode;
+    navigationStore.showToastNotification(
+      mode === 'one' ? 'Repeat one' : mode === 'shuffle' ? 'Shuffle on' : 'Loop off',
+      1300,
+      mode === 'off' ? 'neutral' : 'accent'
+    );
     if (typeof window !== 'undefined') {
       setTimeout(() => {
         localStorage.setItem('vibes_repeat_mode', mode);
@@ -1035,6 +1384,11 @@ class PlayerState {
   toggleShuffle() {
     this.repeatMode = this.repeatMode === 'shuffle' ? 'off' : 'shuffle';
     const mode = this.repeatMode;
+    navigationStore.showToastNotification(
+      mode === 'shuffle' ? 'Shuffle on' : 'Shuffle off',
+      1300,
+      mode === 'shuffle' ? 'accent' : 'neutral'
+    );
     if (typeof window !== 'undefined') {
       setTimeout(() => {
         localStorage.setItem('vibes_repeat_mode', mode);
@@ -1049,15 +1403,15 @@ class PlayerState {
     // Direct bridge for Native Android MediaSession and Notification controls
     (window as any).__onAndroidMediaAction = (action: string, arg?: number) => {
       if (action === 'play') {
-        if (!this.isPlaying) this.togglePlay();
+        if (!this.isPlaying) this.togglePlay(false);
       } else if (action === 'pause') {
-        if (this.isPlaying) this.togglePlay();
+        if (this.isPlaying) this.togglePlay(false);
       } else if (action === 'toggle') {
-        this.togglePlay();
+        this.togglePlay(false);
       } else if (action === 'next') {
-        this.next();
+        this.next(false);
       } else if (action === 'prev') {
-        this.prev();
+        this.prev(false);
       } else if (action === 'seek' && typeof arg === 'number') {
         this.seek(arg);
       }
@@ -1067,16 +1421,16 @@ class PlayerState {
     if ('mediaSession' in navigator) {
       try {
         navigator.mediaSession.setActionHandler('play', () => {
-          if (!this.isPlaying) this.togglePlay();
+          if (!this.isPlaying) this.togglePlay(false);
         });
         navigator.mediaSession.setActionHandler('pause', () => {
-          if (this.isPlaying) this.togglePlay();
+          if (this.isPlaying) this.togglePlay(false);
         });
         navigator.mediaSession.setActionHandler('previoustrack', () => {
-          this.prev();
+          this.prev(false);
         });
         navigator.mediaSession.setActionHandler('nexttrack', () => {
-          this.next();
+          this.next(false);
         });
         navigator.mediaSession.setActionHandler('seekto', (details) => {
           if (details.seekTime !== undefined) {
@@ -1114,13 +1468,51 @@ class PlayerState {
 
   private armStallWatchdog() {
     if (this.stalledCheckTimer) return;
+    const stallDelayMs = this.streamNeedsRefreshOnStall ? 1200 : 4500;
     this.stalledCheckTimer = setTimeout(() => {
       this.stalledCheckTimer = null;
-      if (this.isLoading && (this.isPlaying || this.wasPlayingBeforeInterruption) && !this.isCached && this.currentSong) {
-        console.warn('[Audio Watchdog] Stream stalled for 4.5s. Initiating auto-recovery at', this.currentTime || this.lastKnownPosition);
-        this.recoverStreamPlayback(this.currentTime || this.lastKnownPosition);
+      if (this.currentSong && !this.isCached && (this.isLoading || this.streamNeedsRefreshOnStall) && (this.isPlaying || this.wasPlayingBeforeInterruption)) {
+        const resumeAt = this.currentTime > 0 ? this.currentTime : this.lastKnownPosition;
+        console.warn(`[Audio Watchdog] Stream stalled for ${stallDelayMs}ms. Initiating auto-recovery at`, resumeAt);
+        this.wasPlayingBeforeInterruption = true;
+        this.recoverStreamPlayback(resumeAt);
       }
-    }, 4500);
+    }, stallDelayMs);
+  }
+
+  private handleNetworkReconnected() {
+    console.log('[Player Network] Network reconnected / switched');
+    this.recoveryAttempts = 0;
+    if (this.recoveryTimeout) {
+      clearTimeout(this.recoveryTimeout);
+      this.recoveryTimeout = null;
+    }
+
+    if (this.currentSong && !this.isCached) {
+      // YouTube CDN URLs are bound to client IP; clear stale cached URLs across network swaps
+      this.streamCache.clear();
+      invoke('invalidate_stream', { videoId: this.currentSong.id }).catch(() => {});
+
+      const stalledOrInterrupted =
+        this.isLoading ||
+        this.wasPlayingBeforeInterruption ||
+        Boolean(this.audio?.error) ||
+        (this.isPlaying && this.audio !== null && this.audio.readyState < 3);
+
+      if (stalledOrInterrupted) {
+        const resumeAt = this.currentTime > 0 ? this.currentTime : this.lastKnownPosition;
+        console.log('[Player Network] Auto-recovering interrupted stream at position', resumeAt);
+        this.wasPlayingBeforeInterruption = true;
+        void this.recoverStreamPlayback(resumeAt);
+      } else if (this.isPlaying) {
+        // Keep playing seamlessly from remaining buffer; fast-refresh if range fetches fail on new IP
+        this.streamNeedsRefreshOnStall = true;
+      }
+    }
+
+    if (this.currentSong && !this.lyrics.synced && !this.lyrics.plain) {
+      this.fetchLyrics(this.currentSong);
+    }
   }
 
   private clearStallWatchdog() {
@@ -1133,7 +1525,16 @@ class PlayerState {
   async recoverStreamPlayback(forcedPosition?: number) {
     if (!this.currentSong) return;
     if (this.isRecoveringStream) return;
+    if (this.recoveryAttempts >= this.MAX_RECOVERY_ATTEMPTS) {
+      console.warn(`[Stream Recovery] Stopped after ${this.MAX_RECOVERY_ATTEMPTS} failed attempts for "${this.currentSong.title}"`);
+      this.isLoading = false;
+      this.isPlaying = false;
+      this.wasPlayingBeforeInterruption = false;
+      return;
+    }
     this.isRecoveringStream = true;
+    this.recoveryAttempts++;
+    this.notifyNativeLoadingState(true);
 
     const song = this.currentSong;
     const resumePos = forcedPosition !== undefined && forcedPosition >= 0
@@ -1145,6 +1546,7 @@ class PlayerState {
     this.clearStallWatchdog();
 
     // Invalidate stale in-memory stream URLs
+    this.streamNeedsRefreshOnStall = false;
     this.streamCache.delete(song.id);
     try {
       await invoke('invalidate_stream', { videoId: song.id }).catch(() => {});
@@ -1153,6 +1555,7 @@ class PlayerState {
     try {
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         console.warn('[Stream Recovery] Device currently offline. Auto-recovery will fire upon reconnection.');
+        this.recoveryAttempts = Math.max(0, this.recoveryAttempts - 1);
         this.isRecoveringStream = false;
         this.wasPlayingBeforeInterruption = true;
         return;
@@ -1247,18 +1650,63 @@ class PlayerState {
 
   private scheduleStreamRecoveryRetry(targetPos: number) {
     if (this.recoveryTimeout) clearTimeout(this.recoveryTimeout);
+    const delay = Math.min(8000, 1800 * Math.max(1, this.recoveryAttempts));
     this.recoveryTimeout = setTimeout(() => {
       if (this.currentSong && (this.isPlaying || this.wasPlayingBeforeInterruption || this.isLoading)) {
         this.recoverStreamPlayback(targetPos);
+      } else {
+        this.notifyNativeLoadingState(false);
       }
-    }, 2500);
+    }, delay);
+  }
+
+  private notifyNativeLoadingState(loading: boolean) {
+    if (typeof window === 'undefined') return;
+    try {
+      (window as any).AndroidMediaNotification?.setTrackLoading?.(loading);
+    } catch (_) {}
+  }
+
+  private scheduleMediaStateSync() {
+    if (typeof window === 'undefined') return;
+    if (this.stateSyncTimer) {
+      clearTimeout(this.stateSyncTimer);
+    }
+    // Defer notification/MediaSession IPC slightly so Play/Pause animation frames launch uncontended
+    this.stateSyncTimer = setTimeout(() => {
+      this.stateSyncTimer = null;
+      const now = performance.now();
+      if (this.lastSyncedPlayingState === this.isPlaying && now - this.lastSyncedStateAt < 180) {
+        return;
+      }
+      this.syncMediaNotification('state');
+    }, 45);
   }
 
   syncMediaNotification(type: 'metadata' | 'state') {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || !this.currentSong) return;
+
+    if (type === 'state') {
+      this.lastSyncedPlayingState = this.isPlaying;
+      this.lastSyncedStateAt = performance.now();
+      if ('mediaSession' in navigator) {
+        try {
+          navigator.mediaSession.playbackState = this.isPlaying ? 'playing' : 'paused';
+        } catch (_) {}
+      }
+      const bridge = (window as any).AndroidMediaNotification;
+      if (bridge) {
+        try {
+          bridge.updatePlaybackState(this.isPlaying, this.currentTime || 0);
+        } catch (err) {
+          console.error('[AndroidMediaBridge] Notification state update failed:', err);
+        }
+      }
+      return;
+    }
 
     let durationSec = this.duration || 0;
-    if (!durationSec && this.currentSong?.duration) {
+    if (!durationSec && this.currentSong.duration) {
       durationSec = parseDurationToSeconds(this.currentSong.duration);
     }
 
@@ -1276,40 +1724,49 @@ class PlayerState {
       ? cleanArtistName(this.currentSong.artist, this.currentSong.title, this.currentSong.album) || 'Playing music'
       : '';
 
+    const localThumbPath = this.currentSong
+      ? savedStore.getLocalThumbPath(this.currentSong.id, this.currentSong.thumb)
+      : null;
+    const localThumbAsset =
+      localThumbPath && typeof window !== 'undefined' && (window as any).__TAURI_INTERNALS__
+        ? convertFileSrc(localThumbPath)
+        : null;
+
     const candidates = this.currentSong
-      ? getHighQualityThumbCandidates(this.currentSong.thumb, this.currentSong.id, true)
+      ? getHighQualityThumbCandidates(this.currentSong.thumb, this.currentSong.id, true, localThumbAsset)
       : [];
     const thumbUrl = (candidates && candidates.length > 0 ? candidates[0] : this.currentSong?.thumb) || '';
+    const nativeThumbUrl = localThumbPath
+      ? (localThumbPath.startsWith('/') ? localThumbPath : `file://${localThumbPath}`)
+      : thumbUrl;
 
     // 1. Sync standard navigator.mediaSession
-    if ('mediaSession' in navigator && this.currentSong) {
+    if ('mediaSession' in navigator) {
       try {
-        if (type === 'metadata') {
-          navigator.mediaSession.metadata = new MediaMetadata({
-            title: cleanTitle,
-            artist: cleanArtist,
-            album: this.currentSong.album || cleanArtist || 'Vibes',
-            artwork: candidates.length > 0
-              ? candidates.map((src) => ({ src, sizes: '512x512', type: 'image/jpeg' }))
-              : (thumbUrl ? [{ src: thumbUrl, sizes: '512x512', type: 'image/jpeg' }] : [])
-          });
-        }
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: cleanTitle,
+          artist: cleanArtist,
+          album: this.currentSong.album || cleanArtist || 'Vibes',
+          artwork: candidates.length > 0
+            ? candidates.map((src) => ({ src, sizes: '512x512', type: 'image/jpeg' }))
+            : (thumbUrl ? [{ src: thumbUrl, sizes: '512x512', type: 'image/jpeg' }] : [])
+        });
         navigator.mediaSession.playbackState = this.isPlaying ? 'playing' : 'paused';
       } catch (_) {}
     }
 
     // 2. Sync native Android Foreground Media Notification & MediaSession
     const bridge = (window as any).AndroidMediaNotification;
-    if (bridge && this.currentSong) {
+    if (bridge) {
       try {
-        if (type === 'metadata') {
-          bridge.updateMetadata(
-            cleanTitle,
-            cleanArtist,
-            thumbUrl,
-            durationSec
-          );
-        }
+        this.lastSyncedPlayingState = this.isPlaying;
+        this.lastSyncedStateAt = performance.now();
+        bridge.updateMetadata(
+          cleanTitle,
+          cleanArtist,
+          nativeThumbUrl,
+          durationSec
+        );
         bridge.updatePlaybackState(this.isPlaying, this.currentTime || 0);
       } catch (err) {
         console.error('[AndroidMediaBridge] Notification update failed:', err);

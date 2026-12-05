@@ -2,10 +2,13 @@
   import { onMount } from 'svelte';
   import { isMobile } from '../platform';
   import { player } from '../player.svelte';
+  import { settings } from '../settings.svelte';
   import { playlistStore } from '../playlistStore.svelte';
   import { jamStore } from '../jamStore.svelte';
   import { navigationStore } from '../navigationStore.svelte';
-  import { formatTime } from '../utils';
+  import { formatTime, MAX_PLAYLIST_NAME_LENGTH } from '../utils';
+  import { mobilePlayerMorph } from '../mobilePlayerMorph';
+  import { clamp, evaluateCriticalSpring, lerp } from '../spring';
   import WaveProgressBar from './WaveProgressBar.svelte';
   import TrackImage from './TrackImage.svelte';
   import RepeatIcon from './RepeatIcon.svelte';
@@ -16,18 +19,253 @@
   import NextIcon from './NextIcon.svelte';
 
   interface Props {
-    currentTab?: 'search' | 'liked' | 'saved' | 'playlists' | 'jam' | 'settings' | 'now_playing';
+    currentTab?: 'search' | 'liked' | 'saved' | 'playlists' | 'jam' | 'settings' | 'history' | 'now_playing';
     onToggleNowPlaying: () => void;
-    onSelectTab?: (tab: 'search' | 'liked' | 'saved' | 'playlists' | 'jam' | 'settings' | 'now_playing') => void;
+    onSelectTab?: (tab: 'search' | 'liked' | 'saved' | 'playlists' | 'jam' | 'settings' | 'history' | 'now_playing') => void;
   }
 
   let { currentTab, onToggleNowPlaying, onSelectTab }: Props = $props();
 
   let isMobilePlayer = $state(isMobile());
+  let useBottomNav = $derived(isMobilePlayer && settings.experimentalUi);
+  let bottomBarEl = $state<HTMLDivElement | null>(null);
+  let miniDiscEl = $state<HTMLDivElement | null>(null);
+  let miniSpinEl = $state<HTMLDivElement | null>(null);
+
+  $effect(() => {
+    const _ = useBottomNav;
+    mobilePlayerMorph.invalidateGeometry();
+  });
+
+  let barSwipeMode: 'none' | 'up' | 'dismiss-x' | 'ignored' = 'none';
+  let barStartX = 0;
+  let barStartY = 0;
+  let barLastX = 0;
+  let barLastTime = 0;
+  let barSmoothedVelX = 0;
+  let dismissOffsetX = 0;
+  let dismissVelX = 0;
+  let dismissDragRafId: number | null = null;
+  let dismissSpringRafId: number | null = null;
+  let isDismissAnimatingOut = false;
+  let suppressClickUntil = 0;
+
+  function cancelDismissAnimations() {
+    if (dismissDragRafId !== null) {
+      cancelAnimationFrame(dismissDragRafId);
+      dismissDragRafId = null;
+    }
+    if (dismissSpringRafId !== null) {
+      cancelAnimationFrame(dismissSpringRafId);
+      dismissSpringRafId = null;
+    }
+    isDismissAnimatingOut = false;
+  }
+
+  function applyDismissPose(offsetX: number) {
+    if (!bottomBarEl) return;
+    if (Math.abs(offsetX) < 0.25 && barSwipeMode !== 'dismiss-x' && dismissSpringRafId === null) {
+      bottomBarEl.style.transform = '';
+      bottomBarEl.style.opacity = '';
+      return;
+    }
+    const barW = bottomBarEl.offsetWidth || (typeof window !== 'undefined' ? window.innerWidth : 360);
+    const ratio = clamp(Math.abs(offsetX) / Math.max(120, barW * 0.85), 0, 1);
+    const scale = lerp(1, 0.96, ratio);
+    const opacity = lerp(1, 0.08, ratio);
+    bottomBarEl.style.transform = `translate3d(${offsetX.toFixed(2)}px, 0, 0) scale(${scale.toFixed(4)})`;
+    bottomBarEl.style.opacity = opacity.toFixed(3);
+  }
+
+  function animateDismissTo(targetX: number, initialVelX: number, commitRemove: boolean) {
+    cancelDismissAnimations();
+    isDismissAnimatingOut = commitRemove;
+    const startX = dismissOffsetX;
+    const startTime = performance.now();
+    const omega = commitRemove ? 22.0 : 19.5;
+    const barW = bottomBarEl?.offsetWidth || (typeof window !== 'undefined' ? window.innerWidth : 360);
+
+    const tick = (now: number) => {
+      const elapsedSec = (now - startTime) / 1000;
+      const sample = evaluateCriticalSpring(startX, initialVelX, targetX, omega, elapsedSec);
+      dismissOffsetX = sample.value;
+      dismissVelX = sample.velocity;
+      applyDismissPose(dismissOffsetX);
+
+      const finishedDismiss =
+        commitRemove && (Math.abs(dismissOffsetX) >= barW + 24 || sample.done);
+      const finishedSnapBack =
+        !commitRemove && (sample.done || (Math.abs(sample.value) < 0.4 && Math.abs(sample.velocity) < 5));
+
+      if (finishedDismiss) {
+        dismissSpringRafId = null;
+        isDismissAnimatingOut = false;
+        dismissOffsetX = 0;
+        dismissVelX = 0;
+        if (bottomBarEl) {
+          bottomBarEl.style.transform = '';
+          bottomBarEl.style.opacity = '';
+        }
+        mobilePlayerMorph.resetClosed();
+        player.dismissCurrentSong();
+        return;
+      }
+
+      if (finishedSnapBack) {
+        dismissSpringRafId = null;
+        dismissOffsetX = 0;
+        dismissVelX = 0;
+        applyDismissPose(0);
+        return;
+      }
+
+      dismissSpringRafId = requestAnimationFrame(tick);
+    };
+
+    dismissSpringRafId = requestAnimationFrame(tick);
+  }
 
   onMount(() => {
     isMobilePlayer = isMobile();
+    return () => {
+      cancelDismissAnimations();
+      mobilePlayerMorph.setMiniPlayerElements(null, null, null);
+    };
   });
+
+  $effect(() => {
+    const _songId = player.currentSong?.id;
+    if (_songId) {
+      cancelDismissAnimations();
+      dismissOffsetX = 0;
+      dismissVelX = 0;
+      applyDismissPose(0);
+    }
+  });
+
+  $effect(() => {
+    if (isMobilePlayer && player.currentSong && bottomBarEl) {
+      mobilePlayerMorph.setMiniPlayerElements(bottomBarEl, miniDiscEl, miniSpinEl);
+    } else {
+      mobilePlayerMorph.setMiniPlayerElements(null, null, null);
+    }
+  });
+
+  function handleBarTouchStart(e: TouchEvent) {
+    if (!isMobilePlayer || e.touches.length !== 1 || isDismissAnimatingOut) {
+      barSwipeMode = 'none';
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('[data-no-card-swipe], canvas')) {
+      barSwipeMode = 'none';
+      return;
+    }
+    if (dismissSpringRafId !== null) {
+      cancelDismissAnimations();
+    }
+    const touch = e.touches[0];
+    barStartX = touch.clientX;
+    barStartY = touch.clientY;
+    barLastX = touch.clientX;
+    barLastTime = performance.now();
+    barSmoothedVelX = 0;
+    barSwipeMode = 'none';
+  }
+
+  function handleBarTouchMove(e: TouchEvent) {
+    if (!isMobilePlayer || e.touches.length !== 1 || barSwipeMode === 'ignored' || isDismissAnimatingOut) return;
+    const touch = e.touches[0];
+    const dx = touch.clientX - barStartX;
+    const dy = touch.clientY - barStartY;
+    const now = performance.now();
+    const dtMs = now - barLastTime;
+    if (dtMs >= 2) {
+      const instVx = ((touch.clientX - barLastX) / dtMs) * 1000;
+      barSmoothedVelX = barSmoothedVelX * 0.45 + instVx * 0.55;
+      barLastX = touch.clientX;
+      barLastTime = now;
+    }
+
+    if (barSwipeMode === 'none') {
+      if (Math.hypot(dx, dy) < 8) return;
+      if (dy < -8 && Math.abs(dy) > Math.abs(dx) * 1.08 && Math.abs(dismissOffsetX) < 4) {
+        barSwipeMode = 'up';
+        mobilePlayerMorph.beginDrag(touch.clientY);
+        if (e.cancelable) e.preventDefault();
+      } else if (
+        Math.abs(dx) > 8 &&
+        Math.abs(dx) > Math.abs(dy) * 1.15 &&
+        currentTab !== 'now_playing' &&
+        mobilePlayerMorph.getProgress() < 0.05
+      ) {
+        barSwipeMode = 'dismiss-x';
+        dismissOffsetX = dx;
+        applyDismissPose(dismissOffsetX);
+        if (e.cancelable) e.preventDefault();
+      } else if (Math.hypot(dx, dy) > 12) {
+        barSwipeMode = 'ignored';
+      }
+      return;
+    }
+
+    if (barSwipeMode === 'up') {
+      mobilePlayerMorph.updateDrag(touch.clientY);
+      if (e.cancelable) e.preventDefault();
+    } else if (barSwipeMode === 'dismiss-x') {
+      const barW = bottomBarEl?.offsetWidth || 380;
+      dismissOffsetX = clamp(dx, -barW * 1.15, barW * 1.15);
+      if (dismissDragRafId === null) {
+        dismissDragRafId = requestAnimationFrame(() => {
+          dismissDragRafId = null;
+          if (barSwipeMode === 'dismiss-x') {
+            applyDismissPose(dismissOffsetX);
+          }
+        });
+      }
+      if (e.cancelable) e.preventDefault();
+    }
+  }
+
+  function handleBarTouchEnd(e: TouchEvent) {
+    if (barSwipeMode === 'up') {
+      suppressClickUntil = Date.now() + 280;
+      mobilePlayerMorph.endDrag(e.type === 'touchcancel');
+    } else if (barSwipeMode === 'dismiss-x') {
+      suppressClickUntil = Date.now() + 300;
+      if (dismissDragRafId !== null) {
+        cancelAnimationFrame(dismissDragRafId);
+        dismissDragRafId = null;
+      }
+      applyDismissPose(dismissOffsetX);
+      const barW = bottomBarEl?.offsetWidth || (typeof window !== 'undefined' ? window.innerWidth : 360);
+      const staleMs = performance.now() - barLastTime;
+      const releaseVx = staleMs < 95 ? clamp(barSmoothedVelX, -3200, 3200) : 0;
+      const cancelled = e.type === 'touchcancel';
+      const threshold = Math.min(110, barW * 0.3);
+      const flickLeft = releaseVx < -420 && dismissOffsetX < -12;
+      const flickRight = releaseVx > 420 && dismissOffsetX > 12;
+      const draggedEnough = Math.abs(dismissOffsetX) > threshold;
+      const shouldDismiss = !cancelled && (flickLeft || flickRight || draggedEnough);
+
+      if (shouldDismiss) {
+        const dir = flickRight ? 1 : flickLeft ? -1 : (dismissOffsetX >= 0 ? 1 : -1);
+        const exitTargetX = dir * (barW + 48);
+        const launchVel = dir > 0 ? Math.max(releaseVx, 680) : Math.min(releaseVx, -680);
+        animateDismissTo(exitTargetX, launchVel, true);
+      } else {
+        animateDismissTo(0, releaseVx, false);
+      }
+    }
+    barSwipeMode = 'none';
+  }
+
+  function handleBarClickCapture(e: MouseEvent) {
+    if (Date.now() < suppressClickUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }
 
   let showPlaylistMenu = $state(false);
   let showCreateInput = $state(false);
@@ -88,10 +326,9 @@
   }
 
   async function handleCreatePlaylistInMenu() {
-    const name = newPlaylistInput.trim();
-    if (!name) return;
-    const pl = await playlistStore.create(name);
-    if (pl && player.currentSong) {
+    const pl = await playlistStore.create(newPlaylistInput);
+    if (!pl) return;
+    if (player.currentSong) {
       await playlistStore.toggleSong(pl.id, player.currentSong);
     }
     newPlaylistInput = '';
@@ -176,13 +413,21 @@
     {getCleanTitle(player.currentSong)}
   </span>
 
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
-    class="fixed bottom-0 left-0 right-0 z-40 {isMobilePlayer ? 'bg-[#0a0a0c]' : 'bg-black/95 backdrop-blur-2xl'} px-4 sm:px-6 flex items-center justify-between select-none shadow-2xl transition-[transform,opacity] duration-300 font-sans overflow-visible"
-    style="height: {isMobilePlayer ? 'calc(5rem + env(safe-area-inset-bottom, 0px))' : '5rem'}; padding-bottom: env(safe-area-inset-bottom, 0px);"
+    bind:this={bottomBarEl}
+    ontouchstart={handleBarTouchStart}
+    ontouchmove={handleBarTouchMove}
+    ontouchend={handleBarTouchEnd}
+    ontouchcancel={handleBarTouchEnd}
+    onclickcapture={handleBarClickCapture}
+    class="fixed left-0 right-0 z-40 {useBottomNav ? 'border-t border-white/[0.05] border-b border-white/[0.06]' : 'bottom-0'} {isMobilePlayer ? 'bg-[#0a0a0c] will-change-[transform,opacity]' : 'bg-black/95 backdrop-blur-2xl transition-[transform,opacity] duration-300'} px-4 sm:px-6 flex items-center justify-between select-none shadow-2xl font-sans overflow-visible"
+    style="{useBottomNav ? 'bottom: calc(3.5rem + env(safe-area-inset-bottom, 0px)); height: 4.5rem; padding-bottom: 0px;' : `height: ${isMobilePlayer ? 'calc(5rem + env(safe-area-inset-bottom, 0px))' : '5rem'}; padding-bottom: env(safe-area-inset-bottom, 0px);`} {isMobilePlayer ? 'touch-action: none;' : ''}"
   >
     {#if isMobilePlayer}
       <!-- Top Edge Animated Wave Progress Bar for Mobile (Starts at 84px to avoid the poked-out vinyl disc) -->
       <div
+        data-no-card-swipe="true"
         class="absolute top-0 right-0 h-4 -translate-y-2 flex items-center z-30 select-none overflow-hidden"
         style="left: 84px;"
       >
@@ -207,11 +452,15 @@
         <div class="flex items-center gap-3 min-w-0 flex-1 pr-3">
           <!-- Floating Borderless Vinyl/CD Artwork Poking Out of the Bottom Player Bar -->
           <div
-            class="relative w-16 h-16 -translate-y-3 rounded-full flex items-center justify-center flex-shrink-0 shadow-[0_8px_24px_rgba(0,0,0,0.85)] hover:scale-105 transition-transform duration-200"
+            bind:this={miniDiscEl}
+            class="relative w-16 h-16 -translate-y-3 rounded-full flex items-center justify-center flex-shrink-0 shadow-[0_8px_24px_rgba(0,0,0,0.85)] will-change-[transform,opacity]"
             aria-label="Open Now Playing"
           >
             <!-- The Spinning Circular Disc -->
-            <div class="relative w-full h-full rounded-full overflow-hidden cd-disc {player.isPlaying ? '' : 'cd-paused'} border border-white/20">
+            <div
+              bind:this={miniSpinEl}
+              class="relative w-full h-full rounded-full overflow-hidden cd-disc {player.isPlaying && currentTab !== 'now_playing' ? '' : 'cd-paused'} border border-white/20"
+            >
               <TrackImage
                 src={player.currentSong.thumb}
                 songId={player.currentSong.id}
@@ -254,7 +503,7 @@
                 {#if isTitleOverflowing}
                   <div
                     class="inline-flex marquee-track will-change-transform cursor-pointer"
-                    style="animation-duration: {marqueeDuration}s;"
+                    style="animation-duration: {marqueeDuration}s; animation-play-state: {isMobilePlayer && currentTab === 'now_playing' ? 'paused' : 'running'};"
                   >
                     <span class="pr-8 whitespace-nowrap text-sm font-medium text-white">{getCleanTitle(player.currentSong)}</span>
                     <span class="pr-8 whitespace-nowrap text-sm font-medium text-white" aria-hidden="true">{getCleanTitle(player.currentSong)}</span>
@@ -274,11 +523,11 @@
                 <button
                   type="button"
                   onclick={(e) => { e.stopPropagation(); onSelectTab ? onSelectTab('jam') : jamStore.open(); }}
-                  class="flex items-center gap-1.5 text-[9px] font-mono px-2 py-0.5 rounded-full bg-accent/15 text-accent border border-accent/25 flex-shrink-0 cursor-pointer"
+                  class="inline-flex items-center gap-1 text-[11px] font-semibold font-mono text-accent tabular-nums flex-shrink-0 cursor-pointer hover:opacity-80 active:scale-95 transition-opacity"
                   title="Jam"
                   aria-label="Jam"
                 >
-                  <span class="w-1.5 h-1.5 rounded-full bg-accent animate-pulse"></span>
+                  <span class="w-1.5 h-1.5 rounded-full bg-accent"></span>
                   <span>{jamStore.peerCount}</span>
                 </button>
               {/if}
@@ -289,7 +538,11 @@
         <!-- Right: Play/Pause & Next Song Only -->
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div class="flex items-center gap-2.5 flex-shrink-0" onclick={(e) => e.stopPropagation()}>
+        <div
+          data-no-card-swipe="true"
+          class="flex items-center gap-2.5 flex-shrink-0"
+          onclick={(e) => e.stopPropagation()}
+        >
           <!-- Play / Pause -->
           <button
             onclick={(e) => { e.stopPropagation(); player.togglePlay(); }}
@@ -299,6 +552,7 @@
             <PlayPauseIcon
               isPlaying={player.isPlaying}
               isLoading={player.isLoading}
+              paused={isMobilePlayer && currentTab === 'now_playing'}
               size={30}
             />
           </button>
@@ -407,11 +661,11 @@
             <button
               type="button"
               onclick={() => onSelectTab ? onSelectTab('jam') : jamStore.open()}
-              class="flex items-center gap-1.5 text-[9px] font-mono px-2 py-0.5 rounded-full bg-accent/15 hover:bg-accent/25 text-accent border border-accent/25 flex-shrink-0 cursor-pointer transition-colors"
+              class="inline-flex items-center gap-1 text-[11px] font-semibold font-mono text-accent tabular-nums flex-shrink-0 cursor-pointer hover:opacity-80 active:scale-95 transition-opacity"
               title="Jam"
               aria-label="Jam"
             >
-              <span class="w-1.5 h-1.5 rounded-full bg-accent animate-pulse"></span>
+              <span class="w-1.5 h-1.5 rounded-full bg-accent"></span>
               <span>{jamStore.peerCount}</span>
             </button>
           {/if}
@@ -528,7 +782,10 @@
               <input
                 bind:this={createInputEl}
                 type="text"
+                maxlength={MAX_PLAYLIST_NAME_LENGTH}
                 bind:value={newPlaylistInput}
+                oninput={(e) => { newPlaylistInput = playlistStore.sanitizeNameInput((e.currentTarget as HTMLInputElement).value); }}
+                onpaste={(e) => { const el = e.currentTarget as HTMLInputElement; playlistStore.notifyIfOversizedPaste(e, newPlaylistInput.length, (el.selectionEnd ?? 0) - (el.selectionStart ?? 0)); }}
                 onkeydown={(e) => {
                   if (e.key === 'Enter') handleCreatePlaylistInMenu();
                   if (e.key === 'Escape') showCreateInput = false;

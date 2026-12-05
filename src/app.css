@@ -220,12 +220,20 @@ input[type="range"]::-webkit-slider-thumb {
 
 .virtual-scroll-item {
   content-visibility: auto;
-  contain-intrinsic-size: 56px;
+  contain-intrinsic-size: auto 56px;
+  contain: layout style paint;
 }
 
 .virtual-carousel-card {
   content-visibility: auto;
-  contain-intrinsic-size: 160px;
+  contain-intrinsic-size: 144px 192px;
+  contain: layout style paint;
+}
+
+@media (min-width: 640px) {
+  .virtual-carousel-card {
+    contain-intrinsic-size: 160px 210px;
+  }
 }
 
 /* ==========================================================================
@@ -262,7 +270,6 @@ input[type="range"]::-webkit-slider-thumb {
 .pop-item.pop-pending {
   opacity: 0;
   transform: translate3d(0, 10px, 0) scale(0.88);
-  pointer-events: none;
 }
 
 .animate-pop-in,
@@ -378,6 +385,11 @@ input[type="range"]::-webkit-slider-thumb {
 
 .jam-wave-delay-3 {
   animation-delay: 1.4s;
+}
+
+/* Mobile Experimental UI: leave clearance for BottomNavBar (+ stacked BottomPlayer when active) */
+html.is-mobile[data-experimental-ui="true"] main .overflow-y-auto.pb-28 {
+  padding-bottom: var(--exp-scroll-pb, calc(9.5rem + env(safe-area-inset-bottom, 0px)));
 }
 
 
