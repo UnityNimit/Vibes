@@ -100,3 +100,20 @@ CREATE TABLE IF NOT EXISTS user_history (
   play_counts_json TEXT NOT NULL DEFAULT '{}',
   updated_at INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS download_asset_hwm (
+  asset_key TEXT PRIMARY KEY,
+  release_tag TEXT NOT NULL DEFAULT '',
+  asset_name TEXT NOT NULL DEFAULT '',
+  max_count INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS download_counter_state (
+  id INTEGER PRIMARY KEY,
+  confirmed_github_total INTEGER NOT NULL DEFAULT 0,
+  pending_hits INTEGER NOT NULL DEFAULT 0,
+  last_sync_at INTEGER NOT NULL DEFAULT 0,
+  github_etag TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL DEFAULT 0
+);

@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - 'website/**'
+      - 'website-wasm/**'
       - '.github/workflows/deploy-pages.yml'
   workflow_dispatch:
 
@@ -27,6 +28,18 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain for WASM
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Test & Build Website Rust WASM
+        run: |
+          cd website-wasm
+          cargo test --lib
+          cargo build --release --target wasm32-unknown-unknown
+          cp target/wasm32-unknown-unknown/release/vibes_web.wasm ../website/vibes_web.wasm
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

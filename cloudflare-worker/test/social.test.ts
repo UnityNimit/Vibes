@@ -13,6 +13,7 @@ import {
   mergePlayCounts,
   mergeUsageDevices,
   normalizeFriendCode,
+  reconcileDownloadTotals,
   sanitizeJamCode,
   sanitizeSongSnapshot,
 } from '../src/validation.ts';
@@ -159,4 +160,23 @@ test('desktop OAuth token proxy validates clientId, redirect URI, and grants', (
     'secret-value'
   );
   assert.match(badClient.error || '', /not allowed/);
+});
+
+test('download counter reconciliation preserves history across release updates and avoids double counting', () => {
+  // Initial GitHub seed = 100
+  let r = reconcileDownloadTotals(0, 0, 100);
+  assert.deepEqual(r, { githubTotal: 100, pendingHits: 0, total: 100 });
+
+  // User clicks Download twice on site -> pendingHits = 2 -> total = 102
+  // Then GitHub catches up with +1 -> total stays 102 (pendingHits reconciles 2 -> 1)
+  r = reconcileDownloadTotals(100, 2, 101);
+  assert.deepEqual(r, { githubTotal: 101, pendingHits: 1, total: 102 });
+
+  // Even if raw GitHub release counts drop after --clobber/new release (raw=10), total never drops
+  r = reconcileDownloadTotals(101, 1, 10);
+  assert.deepEqual(r, { githubTotal: 101, pendingHits: 1, total: 102 });
+
+  // Extra direct GitHub downloads (e.g. +5 -> 106) reconcile pendingHits to 0 and raise total cleanly
+  r = reconcileDownloadTotals(101, 1, 106);
+  assert.deepEqual(r, { githubTotal: 106, pendingHits: 0, total: 106 });
 });

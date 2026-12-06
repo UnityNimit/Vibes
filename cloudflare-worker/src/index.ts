@@ -30,6 +30,7 @@ import {
   mergePlayCounts,
   mergeUsageDevices,
   normalizeFriendCode,
+  reconcileDownloadTotals,
   sanitizeHistoryList,
   sanitizeJamCode,
   sanitizePlayCounts,
@@ -381,6 +382,167 @@ async function fetchFriendPresenceBatch(
   return results;
 }
 
+const GITHUB_RELEASES_API = 'https://api.github.com/repos/unitynimit/Vibes/releases?per_page=100';
+const DOWNLOAD_SYNC_COOLDOWN_MS = 120_000;
+let downloadSchemaInitialized = false;
+
+async function ensureDownloadSchema(db: D1Database): Promise<void> {
+  if (downloadSchemaInitialized) return;
+  await db.batch([
+    db.prepare(`CREATE TABLE IF NOT EXISTS download_asset_hwm (
+      asset_key TEXT PRIMARY KEY,
+      release_tag TEXT NOT NULL DEFAULT '',
+      asset_name TEXT NOT NULL DEFAULT '',
+      max_count INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL DEFAULT 0
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS download_counter_state (
+      id INTEGER PRIMARY KEY,
+      confirmed_github_total INTEGER NOT NULL DEFAULT 0,
+      pending_hits INTEGER NOT NULL DEFAULT 0,
+      last_sync_at INTEGER NOT NULL DEFAULT 0,
+      github_etag TEXT NOT NULL DEFAULT '',
+      updated_at INTEGER NOT NULL DEFAULT 0
+    )`),
+  ]);
+  downloadSchemaInitialized = true;
+}
+
+interface DownloadStats {
+  total: number;
+  githubTotal: number;
+  pendingHits: number;
+  updatedAt: number;
+}
+
+async function broadcastDownloadStats(env: Env, stats: DownloadStats): Promise<void> {
+  try {
+    const stub = env.USER_PRESENCE.getByName('__global:downloads__');
+    await stub.fetch('https://do.internal/internal/downloads/broadcast', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(stats),
+    });
+  } catch (err) {
+    markDoFailure(err);
+  }
+}
+
+async function getAndMaybeSyncDownloadStats(env: Env, forceSync = false): Promise<DownloadStats> {
+  await ensureDownloadSchema(env.DB);
+  const now = Date.now();
+  const row = await env.DB.prepare(
+    'SELECT confirmed_github_total, pending_hits, last_sync_at, github_etag, updated_at FROM download_counter_state WHERE id = 1'
+  ).first<{
+    confirmed_github_total: number;
+    pending_hits: number;
+    last_sync_at: number;
+    github_etag: string;
+    updated_at: number;
+  }>();
+
+  let githubTotal = row?.confirmed_github_total ?? 0;
+  let pendingHits = row?.pending_hits ?? 0;
+  let updatedAt = row?.updated_at ?? now;
+  const lastSyncAt = row?.last_sync_at ?? 0;
+  const minCooldown = forceSync ? 15_000 : DOWNLOAD_SYNC_COOLDOWN_MS;
+
+  if (now - lastSyncAt >= minCooldown) {
+    try {
+      const headers: Record<string, string> = {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'Vibes-Download-Counter/1.0',
+      };
+      if (row?.github_etag) {
+        headers['If-None-Match'] = row.github_etag;
+      }
+      const ghResp = await fetch(GITHUB_RELEASES_API, { headers });
+      if (ghResp.status === 304) {
+        await env.DB.prepare(
+          `INSERT INTO download_counter_state (id, confirmed_github_total, pending_hits, last_sync_at, github_etag, updated_at)
+           VALUES (1, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET last_sync_at = excluded.last_sync_at`
+        )
+          .bind(githubTotal, pendingHits, now, row?.github_etag ?? '', updatedAt)
+          .run();
+      } else if (ghResp.ok) {
+        const nextEtag = ghResp.headers.get('etag') || '';
+        const releases = (await ghResp.json()) as Array<{
+          tag_name?: string;
+          assets?: Array<{ id?: number; name?: string; download_count?: number }>;
+        }>;
+        const upserts: D1PreparedStatement[] = [];
+        for (const rel of Array.isArray(releases) ? releases : []) {
+          const tag = clampText(rel?.tag_name || '', 64);
+          for (const asset of Array.isArray(rel?.assets) ? rel.assets : []) {
+            if (typeof asset?.id !== 'number') continue;
+            const dl = Math.max(0, Math.floor(Number(asset.download_count) || 0));
+            const assetKey = `gh:${asset.id}`;
+            upserts.push(
+              env.DB.prepare(
+                `INSERT INTO download_asset_hwm (asset_key, release_tag, asset_name, max_count, updated_at)
+                 VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT(asset_key) DO UPDATE SET
+                   release_tag = excluded.release_tag,
+                   asset_name = excluded.asset_name,
+                   max_count = MAX(download_asset_hwm.max_count, excluded.max_count),
+                   updated_at = excluded.updated_at`
+              ).bind(assetKey, tag, clampText(asset.name || '', 128), dl, now)
+            );
+          }
+        }
+        if (upserts.length > 0) {
+          await env.DB.batch(upserts);
+        }
+        const sumRow = await env.DB.prepare(
+          'SELECT COALESCE(SUM(max_count), 0) AS sum_total FROM download_asset_hwm'
+        ).first<{ sum_total: number }>();
+        const prevTotal = githubTotal + pendingHits;
+        const reconciled = reconcileDownloadTotals(
+          githubTotal,
+          pendingHits,
+          sumRow?.sum_total ?? 0
+        );
+        githubTotal = reconciled.githubTotal;
+        pendingHits = reconciled.pendingHits;
+        if (reconciled.total > prevTotal) {
+          updatedAt = now;
+        }
+        await env.DB.prepare(
+          `INSERT INTO download_counter_state (id, confirmed_github_total, pending_hits, last_sync_at, github_etag, updated_at)
+           VALUES (1, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             confirmed_github_total = excluded.confirmed_github_total,
+             pending_hits = excluded.pending_hits,
+             last_sync_at = excluded.last_sync_at,
+             github_etag = excluded.github_etag,
+             updated_at = excluded.updated_at`
+        )
+          .bind(githubTotal, pendingHits, now, nextEtag, updatedAt)
+          .run();
+
+        if (reconciled.total > prevTotal) {
+          await broadcastDownloadStats(env, {
+            total: reconciled.total,
+            githubTotal,
+            pendingHits,
+            updatedAt,
+          });
+        }
+      }
+    } catch {
+      // Keep persistent D1 count cleanly on transient upstream errors
+    }
+  }
+
+  return {
+    total: githubTotal + pendingHits,
+    githubTotal,
+    pendingHits,
+    updatedAt,
+  };
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === 'OPTIONS') {
@@ -393,6 +555,43 @@ export default {
     try {
       if (path === '/health') {
         return jsonOk({ ok: true, service: 'vibes-social' });
+      }
+
+      // 0. Public Realtime Download Counter (GitHub high-water marks + instant live clicks)
+      if (path === '/v1/downloads' && request.method === 'GET') {
+        const stats = await getAndMaybeSyncDownloadStats(env, url.searchParams.get('sync') === '1');
+        return jsonOk(stats);
+      }
+
+      if (path === '/v1/downloads/hit' && request.method === 'POST') {
+        await ensureDownloadSchema(env.DB);
+        const now = Date.now();
+        await env.DB.prepare(
+          `INSERT INTO download_counter_state (id, confirmed_github_total, pending_hits, last_sync_at, github_etag, updated_at)
+           VALUES (1, 0, 1, 0, '', ?)
+           ON CONFLICT(id) DO UPDATE SET
+             pending_hits = download_counter_state.pending_hits + 1,
+             updated_at = excluded.updated_at`
+        )
+          .bind(now)
+          .run();
+
+        const stats = await getAndMaybeSyncDownloadStats(env, false);
+        await broadcastDownloadStats(env, stats);
+        return jsonOk(stats);
+      }
+
+      if (path === '/v1/downloads/live') {
+        if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+          return jsonError('Expected WebSocket upgrade', 426);
+        }
+        const stats = await getAndMaybeSyncDownloadStats(env, false);
+        const stub = env.USER_PRESENCE.getByName('__global:downloads__');
+        const wsUrl = new URL(request.url);
+        wsUrl.pathname = '/internal/downloads/ws';
+        wsUrl.searchParams.set('total', String(stats.total));
+        wsUrl.searchParams.set('updatedAt', String(stats.updatedAt));
+        return await stub.fetch(new Request(wsUrl.toString(), { headers: request.headers }));
       }
 
       // 1b. Desktop PKCE OAuth Token Proxy (injects GOOGLE_DESKTOP_CLIENT_SECRET server-side)

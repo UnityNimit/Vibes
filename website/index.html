@@ -192,12 +192,13 @@
     
     <div class="w-full max-w-md mx-auto flex flex-col items-center">
       
-      <!-- Official Center Logo (EVEN BIGGER, PURE CLEAN STATIC, NO ANIMATION, NO GLOW) -->
-      <div class="relative mb-2.5 sm:mb-3 flex items-center justify-center select-none" data-swarm-target>
+      <!-- Official Center Logo (PURE CLEAN STATIC SVG, EXACT SHAPE COLLIDER IN WASM) -->
+      <div id="heroLogoTarget" class="relative mb-2 sm:mb-2.5 flex items-center justify-center select-none" data-swarm-target="vibes-logo">
         <img
+          id="heroLogoImg"
           src="./logo.svg"
           alt="Vibes Official Logo"
-          class="w-36 h-36 sm:w-56 sm:h-56 object-contain select-none"
+          class="w-36 h-36 sm:w-52 sm:h-52 object-contain select-none"
         />
       </div>
 
@@ -205,10 +206,29 @@
       <h1 class="text-3xl sm:text-5xl font-extrabold tracking-tight text-white mb-1 transition-all duration-300">
         Vibes
       </h1>
-      <p class="text-xs sm:text-sm text-neutral-400 font-normal max-w-xs sm:max-w-sm mx-auto leading-tight mb-4 sm:mb-5">
+      <p class="text-xs sm:text-sm text-neutral-400 font-normal max-w-xs sm:max-w-sm mx-auto leading-tight mb-3 sm:mb-3.5">
         Pure sound. Zero ads. Endless music.<br />
         <span class="text-neutral-500 text-[11px] sm:text-xs">Listen together across all your devices.</span>
       </p>
+
+      <!-- Real-Time Total Downloads Counter (Rust WASM Roll Engine + Persistent Edge WebSocket) -->
+      <div
+        id="downloadsCounterPill"
+        data-swarm-target
+        title="Live total downloads across all platforms & updates (hover to spin)"
+        class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.045] border border-white/[0.09] backdrop-blur-md mb-3 sm:mb-3.5 select-none cursor-default transition-all duration-300 hover:bg-white/[0.08] hover:border-white/[0.18]"
+      >
+        <span class="relative flex h-2 w-2 flex-shrink-0" aria-hidden="true">
+          <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+          <span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-400"></span>
+        </span>
+        <span
+          id="downloadsCountUp"
+          class="tabular-nums font-bold text-sm sm:text-[15px] text-white tracking-tight inline-flex items-center"
+          style="line-height: 1.2em;"
+        >0</span>
+        <span class="text-[11px] font-medium text-neutral-400 tracking-wide">total downloads</span>
+      </div>
 
       <!-- ==================== PLATFORM SELECTOR WITH HARDWARE GLIDER ==================== -->
       <div class="w-full max-w-xs sm:max-w-sm mb-3 sm:mb-3.5 flex items-center justify-center">
@@ -678,6 +698,19 @@ void main() {
         return out;
       };
 
+      const evalRingField = (x, y, out) => {
+        if (ring.isSvg && window.__vibesWasmSvgSample) {
+          const sampled = window.__vibesWasmSvgSample(x, y, ring.svgLeft, ring.svgTop, ring.svgSize);
+          if (sampled) {
+            out[0] = sampled[0];
+            out[1] = sampled[1];
+            out[2] = sampled[2];
+            return out;
+          }
+        }
+        return rectField(x - ring.x, y - ring.y, ring.hx, ring.hy, ring.corner, out);
+      };
+
       const shader = link(gl);
       if (!shader) return;
       const u = shader.uniforms;
@@ -754,7 +787,19 @@ void main() {
       let curl = new Float32Array(1);
       const pointer = { x: 0, y: 0, inside: false };
       const anchor = { x: 0, y: 0, lastX: 0, lastY: 0, moveX: 0, moveY: 0 };
-      const ring = { active: false, x: 0, y: 0, hx: 0, hy: 0, corner: 0, spin: 1 };
+      const ring = {
+        active: false,
+        x: 0,
+        y: 0,
+        hx: 0,
+        hy: 0,
+        corner: 0,
+        spin: 1,
+        isSvg: false,
+        svgLeft: 0,
+        svgTop: 0,
+        svgSize: 0,
+      };
       const burst = { age: 10 };
       const ping = { age: 10, x: 0, y: 0 };
       let hovered = null;
@@ -895,7 +940,7 @@ void main() {
         for (let j = c0; j <= c1; j++) {
           for (let i = r0; i <= r1; i++) {
             const k = i + j * cols;
-            rectField((i + 0.5) * cell - ring.x, (j + 0.5) * cell - ring.y, ring.hx, ring.hy, ring.corner, field);
+            evalRingField((i + 0.5) * cell, (j + 0.5) * cell, field);
             const off = field[0] - (5 + band * 0.5);
             const w = Math.exp(-(off * off) / (margin * margin * 0.35));
             if (w < 0.01) continue;
@@ -1043,7 +1088,7 @@ void main() {
             }
           }
           if (ring.active) {
-            rectField(x - ring.x, y - ring.y, ring.hx, ring.hy, ring.corner, field);
+            evalRingField(x, y, field);
             const e = field[0] - (5 + band * home[i] * home[i]);
             const hold = e > 0 ? 70 : 140;
             ax -= field[1] * e * hold;
@@ -1113,20 +1158,39 @@ void main() {
         } catch {
           match = null;
         }
-        return match && document.body.contains(match) ? match : null;
+        if (!match || !document.body.contains(match)) return null;
+        if (match.dataset?.swarmTarget === 'vibes-logo' && window.__vibesWasmSvgSample) {
+          const imgEl = match.querySelector('#heroLogoImg') || match;
+          const imgBox = imgEl.getBoundingClientRect();
+          const sz = Math.min(imgBox.width, imgBox.height);
+          const sampled = window.__vibesWasmSvgSample(pointer.x, pointer.y, imgBox.left, imgBox.top, sz);
+          if (sampled && sampled[0] > 26) {
+            return null;
+          }
+        }
+        return match;
       };
 
       const updateAnchor = (s, dt) => {
         const w = view.width;
         const h = view.height;
         if (hovered && hovered.isConnected) {
-          const box = hovered.getBoundingClientRect();
-          const radius = parseFloat(getComputedStyle(hovered).borderTopLeftRadius) || 0;
+          const isLogoSvg = hovered.dataset?.swarmTarget === 'vibes-logo';
+          const targetEl = isLogoSvg ? (hovered.querySelector('#heroLogoImg') || hovered) : hovered;
+          const box = targetEl.getBoundingClientRect();
+          const radius = parseFloat(getComputedStyle(targetEl).borderTopLeftRadius) || 0;
           ring.x = box.left + box.width / 2;
           ring.y = box.top + box.height / 2;
           ring.hx = box.width / 2;
           ring.hy = box.height / 2;
           ring.corner = Math.min(radius, ring.hx, ring.hy);
+          ring.isSvg = isLogoSvg && Boolean(window.__vibesWasmSvgSample);
+          if (ring.isSvg) {
+            const sz = Math.min(box.width, box.height);
+            ring.svgLeft = box.left + (box.width - sz) / 2;
+            ring.svgTop = box.top + (box.height - sz) / 2;
+            ring.svgSize = sz;
+          }
           if (!ring.active) {
             let turning = 0;
             for (let i = 0; i < s.count; i++) turning += (px[i] - ring.x) * vy[i] - (py[i] - ring.y) * vx[i];
@@ -1135,6 +1199,7 @@ void main() {
           ring.active = true;
         } else {
           ring.active = false;
+          ring.isSvg = false;
         }
         let goal = 1;
         if (pointer.inside) {
@@ -1368,12 +1433,371 @@ void main() {
       resize();
     }
 
-    // Initialize SwarmCursor
+    // Initialize SwarmCursor + Rust WASM Engine (SVG SDF + Realtime Download CountUp)
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', initSwarmCursor);
     } else {
       initSwarmCursor();
     }
+
+    (() => {
+      const WORKER_HTTP_BASE = 'https://vibes-social.vibes-music.workers.dev';
+      const WORKER_WS_LIVE = 'wss://vibes-social.vibes-music.workers.dev/v1/downloads/live';
+      const LOCAL_STORAGE_KEY = 'vibes_last_download_total';
+
+      const countEl = document.getElementById('downloadsCountUp');
+      const pillEl = document.getElementById('downloadsCounterPill');
+      const mainBtn = document.getElementById('mainDownloadBtn');
+      const secondaryLink = document.getElementById('secondaryFormatLink');
+
+      let wasm = null;
+      let decoder = new TextDecoder('utf-8');
+      let latestKnownTotal = Math.max(0, Number(localStorage.getItem(LOCAL_STORAGE_KEY)) || 0);
+      let animRaf = 0;
+      let slotNodes = [];
+      let slotWidths = [];
+      let stripNodes = [];
+      let blurNodes = [];
+      let slotCells = [];
+      let slotBases = [];
+      let slotSigmas = [];
+      let activeUid = 'vibes-dl-' + Math.random().toString(36).slice(2, 8);
+
+      const readWasmText = len => {
+        if (!wasm || !len) return '';
+        const ptr = wasm.text_buf_ptr();
+        return decoder.decode(new Uint8Array(wasm.memory.buffer, ptr, len));
+      };
+
+      const renderFallbackText = val => {
+        if (!countEl) return;
+        countEl.textContent = Math.max(0, Math.round(val)).toLocaleString('en-US');
+      };
+
+      const rebuildRollDom = layout => {
+        if (!countEl) return;
+        const frag = document.createDocumentFragment();
+
+        const visual = document.createElement('span');
+        visual.setAttribute('aria-hidden', 'true');
+        visual.className = 'inline-flex whitespace-pre select-none items-center';
+
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('aria-hidden', 'true');
+        svg.setAttribute('width', '0');
+        svg.setAttribute('height', '0');
+        svg.setAttribute('class', 'absolute pointer-events-none');
+        const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+        svg.appendChild(defs);
+
+        slotNodes = [];
+        slotWidths = [];
+        stripNodes = [];
+        blurNodes = [];
+        slotCells = [];
+        slotBases = [];
+        slotSigmas = [];
+
+        let colCounter = 0;
+        (layout.slots || []).forEach((slot, idx) => {
+          if (!slot.isDigit) {
+            const box = document.createElement('span');
+            box.className = 'inline-block h-[1.2em] leading-[1.2em] overflow-hidden';
+            box.textContent = slot.ch;
+            visual.appendChild(box);
+            slotNodes.push(box);
+            stripNodes.push(null);
+            blurNodes.push(null);
+            slotCells.push([]);
+            slotBases.push(0);
+            slotSigmas.push(0);
+          } else {
+            const box = document.createElement('span');
+            box.className = 'relative inline-block h-[1.2em] leading-[1.2em] overflow-hidden';
+
+            const strip = document.createElement('span');
+            strip.className = 'flex flex-col';
+            strip.style.transform = 'translateY(-1.2em)';
+
+            const cells = [];
+            for (const offset of [-1, 0, 1, 2]) {
+              const digitSpan = document.createElement('span');
+              digitSpan.className = 'h-[1.2em] block text-center';
+              const d = (((slot.from + offset) % 10) + 10) % 10;
+              const txt = document.createTextNode(String(d));
+              digitSpan.appendChild(txt);
+              strip.appendChild(digitSpan);
+              cells.push(txt);
+            }
+            box.appendChild(strip);
+            visual.appendChild(box);
+
+            const filterId = `${activeUid}-${colCounter++}`;
+            const filter = document.createElementNS('http://www.w3.org/2000/svg', 'filter');
+            filter.setAttribute('id', filterId);
+            filter.setAttribute('x', '-20%');
+            filter.setAttribute('y', '-50%');
+            filter.setAttribute('width', '140%');
+            filter.setAttribute('height', '200%');
+            filter.setAttribute('color-interpolation-filters', 'sRGB');
+            const feBlur = document.createElementNS('http://www.w3.org/2000/svg', 'feGaussianBlur');
+            feBlur.setAttribute('stdDeviation', '0 0');
+            filter.appendChild(feBlur);
+            defs.appendChild(filter);
+            strip.dataset.filterId = filterId;
+
+            slotNodes.push(box);
+            stripNodes.push(strip);
+            blurNodes.push(feBlur);
+            slotCells.push(cells);
+            slotBases.push(Math.floor(slot.from));
+            slotSigmas.push(0);
+          }
+        });
+
+        const sr = document.createElement('span');
+        sr.className = 'sr-only';
+        sr.textContent = layout.finalText || String(latestKnownTotal);
+
+        frag.appendChild(visual);
+        frag.appendChild(sr);
+        frag.appendChild(svg);
+
+        countEl.replaceChildren(frag);
+
+        // Measure natural widths cleanly before applying any enter collapse
+        slotWidths = slotNodes.map(node => node.scrollWidth);
+        (layout.slots || []).forEach((slot, idx) => {
+          if (slot.hidden) {
+            slotNodes[idx].style.width = '0px';
+            slotNodes[idx].style.opacity = '0';
+          }
+        });
+      };
+
+      const stepWasmAnimation = () => {
+        animRaf = 0;
+        if (!wasm || !countEl) return;
+        const fontSizePx = parseFloat(getComputedStyle(countEl).fontSize) || 15;
+        const ptr = wasm.countup_step(performance.now(), fontSizePx);
+        const hdr = new Float32Array(wasm.memory.buffer, ptr, 4);
+        const running = hdr[0] > 0.5;
+        const slotCount = Math.round(hdr[3]);
+        const data = new Float32Array(wasm.memory.buffer, ptr, 4 + slotCount * 6);
+
+        for (let i = 0; i < slotCount && i < slotNodes.length; i++) {
+          const base = 4 + i * 6;
+          const isDigit = data[base] > 0.5;
+          const widthRatio = data[base + 1];
+          const opacity = data[base + 2];
+          const translateEm = data[base + 3];
+          const sigma = data[base + 4];
+          const d0 = Math.round(data[base + 5]);
+
+          const box = slotNodes[i];
+          if (widthRatio >= 0) {
+            box.style.width = `${(widthRatio * slotWidths[i]).toFixed(2)}px`;
+            box.style.opacity = opacity.toFixed(3);
+          } else {
+            box.style.width = '';
+            box.style.opacity = '';
+          }
+
+          if (isDigit && stripNodes[i]) {
+            const strip = stripNodes[i];
+            if (d0 !== slotBases[i]) {
+              slotBases[i] = d0;
+              const cells = slotCells[i];
+              for (let c = 0; c < 4; c++) {
+                cells[c].nodeValue = String((d0 + c) % 10);
+              }
+            }
+            strip.style.transform = `translateY(${translateEm.toFixed(4)}em)`;
+
+            if (Math.abs(sigma - slotSigmas[i]) > 0.05 || (sigma === 0 && slotSigmas[i] !== 0)) {
+              slotSigmas[i] = sigma;
+              const blur = blurNodes[i];
+              if (sigma > 0.2 && blur) {
+                blur.setAttribute('stdDeviation', `0 ${sigma.toFixed(2)}`);
+                strip.style.filter = `url(#${strip.dataset.filterId})`;
+              } else {
+                strip.style.filter = '';
+              }
+            }
+          }
+        }
+
+        if (running) {
+          animRaf = requestAnimationFrame(stepWasmAnimation);
+        }
+      };
+
+      const startRollTo = targetTotal => {
+        const clean = Math.max(0, Math.floor(Number(targetTotal) || 0));
+        if (clean > latestKnownTotal) {
+          latestKnownTotal = clean;
+          try {
+            localStorage.setItem(LOCAL_STORAGE_KEY, String(clean));
+          } catch {}
+        }
+        const effective = Math.max(latestKnownTotal, clean);
+        if (!wasm) {
+          renderFallbackText(effective);
+          return;
+        }
+        const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+        if (wasm.countup_set_target(effective, performance.now())) {
+          if (reduced) {
+            renderFallbackText(effective);
+            return;
+          }
+          const jsonStr = readWasmText(wasm.countup_get_layout_json());
+          if (jsonStr) {
+            rebuildRollDom(JSON.parse(jsonStr));
+            if (animRaf) cancelAnimationFrame(animRaf);
+            animRaf = requestAnimationFrame(stepWasmAnimation);
+          }
+        }
+      };
+
+      const trackDownloadHit = (platform, url) => {
+        // Optimistic real-time +1 bump immediately, synchronized with Edge Worker & GitHub HWM
+        startRollTo(latestKnownTotal + 1);
+        const body = JSON.stringify({ platform, url });
+        try {
+          if (navigator.sendBeacon) {
+            const blob = new Blob([body], { type: 'text/plain;charset=UTF-8' });
+            if (navigator.sendBeacon(`${WORKER_HTTP_BASE}/v1/downloads/hit`, blob)) return;
+          }
+        } catch {}
+        fetch(`${WORKER_HTTP_BASE}/v1/downloads/hit`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+          keepalive: true,
+        }).catch(() => {});
+      };
+
+      if (mainBtn) {
+        mainBtn.addEventListener('click', () => {
+          trackDownloadHit(typeof activeKey === 'string' ? activeKey : 'unknown', mainBtn.href || '');
+        });
+      }
+      if (secondaryLink) {
+        secondaryLink.addEventListener('click', () => {
+          const href = secondaryLink.getAttribute('href') || '';
+          // Only increment on actual file download URLs, not browse-releases links
+          if (href && !href.endsWith('/releases/latest') && !href.includes('/releases/tag/')) {
+            trackDownloadHit(typeof activeKey === 'string' ? activeKey : 'unknown', href);
+          }
+        });
+      }
+
+      if (pillEl) {
+        pillEl.addEventListener('pointerenter', () => {
+          if (!wasm || window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
+          if (wasm.countup_replay(performance.now())) {
+            const jsonStr = readWasmText(wasm.countup_get_layout_json());
+            if (jsonStr) {
+              rebuildRollDom(JSON.parse(jsonStr));
+              if (animRaf) cancelAnimationFrame(animRaf);
+              animRaf = requestAnimationFrame(stepWasmAnimation);
+            }
+          }
+        });
+      }
+
+      const fetchSnapshot = () =>
+        fetch(`${WORKER_HTTP_BASE}/v1/downloads`)
+          .then(r => (r.ok ? r.json() : null))
+          .then(data => {
+            if (data && typeof data.total === 'number') {
+              startRollTo(data.total);
+            }
+          })
+          .catch(() => {});
+
+      const connectLiveSocket = () => {
+        let ws = null;
+        let pingTimer = null;
+        let reconnectDelay = 2000;
+        const open = () => {
+          try {
+            ws = new WebSocket(WORKER_WS_LIVE);
+          } catch {
+            return;
+          }
+          ws.addEventListener('open', () => {
+            reconnectDelay = 2000;
+            clearInterval(pingTimer);
+            pingTimer = setInterval(() => {
+              if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'PING', t: Date.now() }));
+              }
+            }, 30000);
+          });
+          ws.addEventListener('message', ev => {
+            try {
+              const msg = JSON.parse(ev.data);
+              if (msg?.type === 'DOWNLOADS_UPDATE' && typeof msg.total === 'number') {
+                startRollTo(msg.total);
+              }
+            } catch {}
+          });
+          const scheduleReconnect = () => {
+            clearInterval(pingTimer);
+            setTimeout(() => {
+              reconnectDelay = Math.min(30000, Math.round(reconnectDelay * 1.5));
+              open();
+            }, reconnectDelay);
+          };
+          ws.addEventListener('close', scheduleReconnect);
+          ws.addEventListener('error', () => {
+            try { ws.close(); } catch {}
+          });
+        };
+        open();
+      };
+
+      const bootWasm = async () => {
+        try {
+          let instance;
+          if (typeof WebAssembly.instantiateStreaming === 'function') {
+            try {
+              const res = await WebAssembly.instantiateStreaming(fetch('./vibes_web.wasm'), {});
+              instance = res.instance;
+            } catch {
+              const buf = await fetch('./vibes_web.wasm').then(r => r.arrayBuffer());
+              const res = await WebAssembly.instantiate(buf, {});
+              instance = res.instance;
+            }
+          } else {
+            const buf = await fetch('./vibes_web.wasm').then(r => r.arrayBuffer());
+            const res = await WebAssembly.instantiate(buf, {});
+            instance = res.instance;
+          }
+          wasm = instance.exports;
+          wasm.svg_init_logo();
+          window.__vibesWasmSvgSample = (x, y, left, top, size) => {
+            const ptr = wasm.svg_sample_logo(x, y, left, top, size);
+            return new Float32Array(wasm.memory.buffer, ptr, 3);
+          };
+          wasm.countup_configure(0, 1.15, 0, 1, 1, 0, 0, ','.charCodeAt(0), 1);
+          if (latestKnownTotal > 0) {
+            startRollTo(latestKnownTotal);
+          }
+        } catch (err) {
+          console.warn('Vibes WASM init fallback:', err);
+          renderFallbackText(latestKnownTotal);
+        }
+      };
+
+      bootWasm().then(() => {
+        fetchSnapshot();
+        connectLiveSocket();
+        setInterval(fetchSnapshot, 45000);
+      });
+    })();
   </script>
 </body>
 </html>

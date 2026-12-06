@@ -284,3 +284,20 @@ export function buildDesktopTokenExchangeParams(
   }
   return { error: 'Unsupported grantType' };
 }
+
+export function reconcileDownloadTotals(
+  prevGithubTotal: number,
+  prevPendingHits: number,
+  nextGithubTotalRaw: number
+): { githubTotal: number; pendingHits: number; total: number } {
+  const safePrevGithub = Math.max(0, Math.floor(prevGithubTotal));
+  const safePrevPending = Math.max(0, Math.floor(prevPendingHits));
+  const githubTotal = Math.max(safePrevGithub, Math.floor(nextGithubTotalRaw));
+  const delta = githubTotal - safePrevGithub;
+  const pendingHits = delta > 0 ? Math.max(0, safePrevPending - delta) : safePrevPending;
+  return {
+    githubTotal,
+    pendingHits,
+    total: githubTotal + pendingHits,
+  };
+}

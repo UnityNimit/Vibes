@@ -42,6 +42,7 @@ export class UserPresenceDO extends DurableObject<Env> {
   private lastWatchSyncedAt: Map<string, number> = new Map();
   private cachedWatchSnapshot: Map<string, FriendWithPresence['presence']> = new Map();
   private lastWatchMsgAt = 0;
+  private lastDownloadsPayload: string | null = null;
 
   private async ensureState(expectedSub = ''): Promise<StoredState> {
     if (this.stateCache) {
@@ -210,9 +211,66 @@ export class UserPresenceDO extends DurableObject<Env> {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    const now = Date.now();
+
+    if (url.pathname === '/internal/downloads/broadcast' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as {
+        total?: number;
+        githubTotal?: number;
+        pendingHits?: number;
+        updatedAt?: number;
+      };
+      const payloadObj = {
+        type: 'DOWNLOADS_UPDATE',
+        total: Math.max(0, Math.floor(Number(body.total) || 0)),
+        githubTotal: Math.max(0, Math.floor(Number(body.githubTotal) || 0)),
+        pendingHits: Math.max(0, Math.floor(Number(body.pendingHits) || 0)),
+        updatedAt: Math.floor(Number(body.updatedAt) || now),
+      };
+      this.lastDownloadsPayload = JSON.stringify(payloadObj);
+      for (const ws of this.ctx.getWebSockets()) {
+        const att = (ws.deserializeAttachment() as { kind?: string } | null) ?? {};
+        if (att.kind !== 'downloads') continue;
+        try {
+          ws.send(this.lastDownloadsPayload);
+        } catch {
+          try {
+            ws.close(1011, 'Send failed');
+          } catch {}
+        }
+      }
+      return Response.json({ ok: true });
+    }
+
+    if (
+      url.pathname === '/internal/downloads/ws' &&
+      request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
+    ) {
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      this.ctx.acceptWebSocket(server);
+      server.serializeAttachment({ kind: 'downloads' });
+      const initialTotal = Number(url.searchParams.get('total'));
+      if (Number.isFinite(initialTotal) && initialTotal >= 0) {
+        const initialPayload = JSON.stringify({
+          type: 'DOWNLOADS_UPDATE',
+          total: Math.floor(initialTotal),
+          updatedAt: Number(url.searchParams.get('updatedAt')) || now,
+        });
+        this.lastDownloadsPayload = initialPayload;
+        try {
+          server.send(initialPayload);
+        } catch {}
+      } else if (this.lastDownloadsPayload) {
+        try {
+          server.send(this.lastDownloadsPayload);
+        } catch {}
+      }
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
     const ownerSub = request.headers.get('x-vibes-sub') || '';
     const state = await this.ensureState(ownerSub);
-    const now = Date.now();
 
     if (request.headers.get('Upgrade')?.toLowerCase() === 'websocket') {
       const friendSubsRaw = request.headers.get('x-vibes-friends') || '[]';
@@ -449,7 +507,14 @@ export class UserPresenceDO extends DurableObject<Env> {
       return;
     }
 
-    const attachment = (ws.deserializeAttachment() as { sub?: string; friendSubs?: string[] } | null) ?? {};
+    const attachment =
+      (ws.deserializeAttachment() as { kind?: string; sub?: string; friendSubs?: string[] } | null) ?? {};
+    if (attachment.kind === 'downloads') {
+      if (parsed.type === 'PING') {
+        ws.send(JSON.stringify({ type: 'PONG', t: parsed.t ?? Date.now() }));
+      }
+      return;
+    }
     const ownerSub = attachment.sub || '';
     const state = await this.ensureState(ownerSub);
     const now = Date.now();
