@@ -1,6 +1,16 @@
 fn main() {
     println!("cargo:rerun-if-changed=google-oauth.local.json");
     println!("cargo:rerun-if-changed=google-oauth.json");
+    for env_key in [
+        "VIBES_GOOGLE_DESKTOP_CLIENT_ID",
+        "VIBES_GOOGLE_DESKTOP_CLIENT_SECRET",
+        "VIBES_GOOGLE_WEB_CLIENT_ID",
+        "VIBES_GOOGLE_ANDROID_CLIENT_ID",
+        "VIBES_GOOGLE_IOS_CLIENT_ID",
+        "VIBES_SOCIAL_API_URL",
+    ] {
+        println!("cargo:rerun-if-env-changed={}", env_key);
+    }
 
     let local = std::path::Path::new("google-oauth.local.json");
     let fallback = std::path::Path::new("google-oauth.json");

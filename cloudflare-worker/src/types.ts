@@ -3,6 +3,8 @@ export interface Env {
   USER_PRESENCE: DurableObjectNamespace;
   JAM_ROOM: DurableObjectNamespace;
   ALLOWED_GOOGLE_CLIENT_IDS?: string;
+  GOOGLE_DESKTOP_CLIENT_ID?: string;
+  GOOGLE_DESKTOP_CLIENT_SECRET?: string;
   PRESENCE_TTL_SECONDS?: string;
   JWT_SECRET?: string;
   CF_TURN_KEY_ID?: string;

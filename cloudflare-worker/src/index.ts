@@ -20,6 +20,7 @@ import {
   CORS_HEADERS,
   MAX_FRIENDS,
   MAX_OUTGOING_REQUESTS,
+  buildDesktopTokenExchangeParams,
   clampText,
   emptyPublicPresence,
   isQuotaOrTransientDoError,
@@ -392,6 +393,34 @@ export default {
     try {
       if (path === '/health') {
         return jsonOk({ ok: true, service: 'vibes-social' });
+      }
+
+      // 1b. Desktop PKCE OAuth Token Proxy (injects GOOGLE_DESKTOP_CLIENT_SECRET server-side)
+      if (path === '/v1/auth/google/desktop-token' && request.method === 'POST') {
+        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+        const built = buildDesktopTokenExchangeParams(
+          body,
+          allowedGoogleClientIds(env),
+          env.GOOGLE_DESKTOP_CLIENT_SECRET || '',
+          env.GOOGLE_DESKTOP_CLIENT_ID
+        );
+        if (!built.params) {
+          const status = built.error?.includes('not configured') ? 503 : 400;
+          return jsonError(built.error || 'Invalid desktop token request', status);
+        }
+        const upstream = await fetch('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams(built.params).toString(),
+        });
+        const upstreamText = await upstream.text();
+        return new Response(upstreamText, {
+          status: upstream.status,
+          headers: {
+            'Content-Type': 'application/json',
+            ...CORS_HEADERS,
+          },
+        });
       }
 
       // 1. Google Authentication -> Edge Session JWT

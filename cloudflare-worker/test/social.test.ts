@@ -6,6 +6,7 @@ import {
   verifySessionJwt,
 } from '../src/crypto.ts';
 import {
+  buildDesktopTokenExchangeParams,
   emptyPublicPresence,
   isQuotaOrTransientDoError,
   mergeHistoryLists,
@@ -116,4 +117,46 @@ test('multi-device usage and history merge preserves both devices and caps clean
 
   const mergedCounts = mergePlayCounts({ s1: 2, s2: 5 }, { s1: 4, s3: 1 });
   assert.deepEqual(mergedCounts, { s2: 5, s1: 4, s3: 1 });
+});
+
+test('desktop OAuth token proxy validates clientId, redirect URI, and grants', () => {
+  const allowed = ['desktop-client-id'];
+  const authBuilt = buildDesktopTokenExchangeParams(
+    {
+      grantType: 'authorization_code',
+      clientId: 'desktop-client-id',
+      code: 'auth-code-123',
+      codeVerifier: 'verifier-xyz',
+      redirectUri: 'http://127.0.0.1:41234/callback',
+    },
+    allowed,
+    'secret-value'
+  );
+  assert.equal(authBuilt.error, undefined);
+  assert.equal(authBuilt.params?.client_secret, 'secret-value');
+  assert.equal(authBuilt.params?.grant_type, 'authorization_code');
+
+  const badRedirect = buildDesktopTokenExchangeParams(
+    {
+      grantType: 'authorization_code',
+      clientId: 'desktop-client-id',
+      code: 'c',
+      codeVerifier: 'v',
+      redirectUri: 'https://evil.example.com/callback',
+    },
+    allowed,
+    'secret-value'
+  );
+  assert.match(badRedirect.error || '', /Invalid desktop redirect URI/);
+
+  const badClient = buildDesktopTokenExchangeParams(
+    {
+      grantType: 'refresh_token',
+      clientId: 'other-client',
+      refreshToken: 'rt-1',
+    },
+    allowed,
+    'secret-value'
+  );
+  assert.match(badClient.error || '', /not allowed/);
 });

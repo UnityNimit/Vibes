@@ -1,8 +1,8 @@
 {
-  "desktop_client_id": "",
+  "desktop_client_id": "564338531605-0q4dmo1i3eu0afirsmbggrplbsp0ir2r.apps.googleusercontent.com",
   "desktop_client_secret": "",
-  "web_client_id": "",
-  "android_client_id": "",
-  "ios_client_id": "",
+  "web_client_id": "564338531605-fqiq3nq8hm24fqi2omvrikfh91q7fnva.apps.googleusercontent.com",
+  "android_client_id": "564338531605-n3umce8r0td0vmn69a14tr8mbitvikeo.apps.googleusercontent.com",
+  "ios_client_id": "564338531605-9lqfk29h9dl2cjs4peabhbuaob2ttthr.apps.googleusercontent.com",
   "social_api_url": "https://vibes-social.vibes-music.workers.dev"
 }

@@ -449,6 +449,48 @@ struct OAuthErrorResponse {
     error_description: String,
 }
 
+fn parse_oauth_token_body(
+    status: reqwest::StatusCode,
+    body: &str,
+    op: &str,
+) -> Result<TokenResponse, String> {
+    if !status.is_success() {
+        if let Ok(err) = serde_json::from_str::<OAuthErrorResponse>(body) {
+            let desc = if err.error_description.is_empty() {
+                err.error
+            } else {
+                format!("{}: {}", err.error, err.error_description)
+            };
+            return Err(format!("{} failed ({})", op, desc));
+        }
+        return Err(format!("{} failed (HTTP {})", op, status));
+    }
+
+    serde_json::from_str::<TokenResponse>(body)
+        .map_err(|e| format!("Invalid token JSON from Google: {}", e))
+}
+
+async fn request_desktop_worker_token(
+    social_api_url: &str,
+    payload: serde_json::Value,
+    op: &str,
+) -> Result<(reqwest::StatusCode, String), String> {
+    let endpoint = format!("{}/v1/auth/google/desktop-token", social_api_url.trim_end_matches('/'));
+    let resp = crate::youtube::HTTP_CLIENT
+        .post(&endpoint)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("{} network error: {}", op, e))?;
+
+    let status = resp.status();
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("Failed reading {} response: {}", op, e))?;
+    Ok((status, body))
+}
+
 async fn exchange_code_for_tokens(
     client_id: &str,
     client_secret: Option<&str>,
@@ -482,20 +524,29 @@ async fn exchange_code_for_tokens(
         .await
         .map_err(|e| format!("Failed reading token response: {}", e))?;
 
-    if !status.is_success() {
-        if let Ok(err) = serde_json::from_str::<OAuthErrorResponse>(&body) {
-            let desc = if err.error_description.is_empty() {
-                err.error
-            } else {
-                format!("{}: {}", err.error, err.error_description)
-            };
-            return Err(format!("Google token exchange failed ({})", desc));
-        }
-        return Err(format!("Google token exchange failed (HTTP {})", status));
-    }
+    parse_oauth_token_body(status, &body, "Google token exchange")
+}
 
-    serde_json::from_str::<TokenResponse>(&body)
-        .map_err(|e| format!("Invalid token JSON from Google: {}", e))
+async fn exchange_desktop_code_via_worker(
+    social_api_url: &str,
+    client_id: &str,
+    code: &str,
+    code_verifier: &str,
+    redirect_uri: &str,
+) -> Result<TokenResponse, String> {
+    let (status, body) = request_desktop_worker_token(
+        social_api_url,
+        serde_json::json!({
+            "grantType": "authorization_code",
+            "clientId": client_id,
+            "code": code,
+            "codeVerifier": code_verifier,
+            "redirectUri": redirect_uri,
+        }),
+        "Token exchange",
+    )
+    .await?;
+    parse_oauth_token_body(status, &body, "Google token exchange")
 }
 
 async fn fetch_google_userinfo(access_token: &str) -> Result<GoogleUser, String> {
@@ -689,14 +740,25 @@ pub async fn sign_in_desktop(app: AppHandle) -> Result<GoogleAuthStatus, String>
     } else {
         Some(cfg.desktop_client_secret.as_str())
     };
-    let tokens = exchange_code_for_tokens(
-        &cfg.desktop_client_id,
-        secret,
-        &auth_code,
-        &code_verifier,
-        &redirect_uri,
-    )
-    .await?;
+    let tokens = if secret.is_some() || cfg.social_api_url.is_empty() {
+        exchange_code_for_tokens(
+            &cfg.desktop_client_id,
+            secret,
+            &auth_code,
+            &code_verifier,
+            &redirect_uri,
+        )
+        .await?
+    } else {
+        exchange_desktop_code_via_worker(
+            &cfg.social_api_url,
+            &cfg.desktop_client_id,
+            &auth_code,
+            &code_verifier,
+            &redirect_uri,
+        )
+        .await?
+    };
 
     let user = fetch_google_userinfo(&tokens.access_token).await?;
     let prev = get_stored_session();
@@ -1034,27 +1096,43 @@ pub async fn get_valid_access_token(force_refresh: bool) -> Result<String, Strin
         return Err("Google OAuth Client ID is not configured".to_string());
     }
 
-    let mut form: Vec<(&str, &str)> = vec![
-        ("client_id", client_id),
-        ("refresh_token", &refresh_token),
-        ("grant_type", "refresh_token"),
-    ];
-    if let Some(secret) = client_secret {
-        form.push(("client_secret", secret));
-    }
+    let is_desktop_provider =
+        session.auth_provider != "ios_auth_session" && session.auth_provider != "android_browser";
+    let (status, body) = if is_desktop_provider && client_secret.is_none() && !cfg.social_api_url.is_empty() {
+        request_desktop_worker_token(
+            &cfg.social_api_url,
+            serde_json::json!({
+                "grantType": "refresh_token",
+                "clientId": client_id,
+                "refreshToken": &refresh_token,
+            }),
+            "Token refresh",
+        )
+        .await?
+    } else {
+        let mut form: Vec<(&str, &str)> = vec![
+            ("client_id", client_id),
+            ("refresh_token", &refresh_token),
+            ("grant_type", "refresh_token"),
+        ];
+        if let Some(secret) = client_secret {
+            form.push(("client_secret", secret));
+        }
 
-    let resp = crate::youtube::HTTP_CLIENT
-        .post(GOOGLE_TOKEN_ENDPOINT)
-        .form(&form)
-        .send()
-        .await
-        .map_err(|e| format!("Token refresh network error: {}", e))?;
+        let resp = crate::youtube::HTTP_CLIENT
+            .post(GOOGLE_TOKEN_ENDPOINT)
+            .form(&form)
+            .send()
+            .await
+            .map_err(|e| format!("Token refresh network error: {}", e))?;
 
-    let status = resp.status();
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| format!("Failed reading token refresh response: {}", e))?;
+        let status = resp.status();
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| format!("Failed reading token refresh response: {}", e))?;
+        (status, body)
+    };
 
     if !status.is_success() {
         if status.as_u16() == 400 || status.as_u16() == 401 {

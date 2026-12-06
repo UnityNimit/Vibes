@@ -218,3 +218,69 @@ export function mergePlayCounts(
   }
   return sanitizePlayCounts(merged);
 }
+
+export interface DesktopTokenProxyPayload {
+  grantType?: unknown;
+  clientId?: unknown;
+  code?: unknown;
+  codeVerifier?: unknown;
+  redirectUri?: unknown;
+  refreshToken?: unknown;
+}
+
+export function buildDesktopTokenExchangeParams(
+  payload: DesktopTokenProxyPayload,
+  allowedClientIds: string[],
+  clientSecret: string,
+  expectedDesktopClientId?: string
+): { error?: string; params?: Record<string, string> } {
+  const secret = clientSecret.trim();
+  if (!secret) {
+    return { error: 'Google Desktop OAuth secret is not configured on worker' };
+  }
+  const clientId = typeof payload.clientId === 'string' ? payload.clientId.trim() : '';
+  if (!clientId) {
+    return { error: 'Missing clientId' };
+  }
+  const expectedId = expectedDesktopClientId?.trim();
+  if (expectedId ? clientId !== expectedId : !allowedClientIds.includes(clientId)) {
+    return { error: 'Client ID is not allowed' };
+  }
+  const grantType = typeof payload.grantType === 'string' ? payload.grantType.trim() : '';
+  if (grantType === 'authorization_code') {
+    const code = typeof payload.code === 'string' ? payload.code.trim() : '';
+    const codeVerifier = typeof payload.codeVerifier === 'string' ? payload.codeVerifier.trim() : '';
+    const redirectUri = typeof payload.redirectUri === 'string' ? payload.redirectUri.trim() : '';
+    if (!code || !codeVerifier || !redirectUri) {
+      return { error: 'Missing authorization code parameters' };
+    }
+    if (!redirectUri.startsWith('http://127.0.0.1:') && !redirectUri.startsWith('http://localhost:')) {
+      return { error: 'Invalid desktop redirect URI' };
+    }
+    return {
+      params: {
+        code,
+        client_id: clientId,
+        client_secret: secret,
+        code_verifier: codeVerifier,
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code',
+      },
+    };
+  }
+  if (grantType === 'refresh_token') {
+    const refreshToken = typeof payload.refreshToken === 'string' ? payload.refreshToken.trim() : '';
+    if (!refreshToken) {
+      return { error: 'Missing refreshToken' };
+    }
+    return {
+      params: {
+        refresh_token: refreshToken,
+        client_id: clientId,
+        client_secret: secret,
+        grant_type: 'refresh_token',
+      },
+    };
+  }
+  return { error: 'Unsupported grantType' };
+}
