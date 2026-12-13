@@ -4,6 +4,7 @@ import { isAndroid, isIOS } from './platform';
 import { navigationStore } from './navigationStore.svelte';
 import { likedStore } from './likedStore.svelte';
 import { playlistStore } from './playlistStore.svelte';
+import { artistStore } from './artistStore.svelte';
 import { tasteProfile } from './recommendation/tasteProfile.svelte';
 import type { GoogleAuthProof, GoogleAuthStatus, MobileOAuthPrep, SyncMergeOutcome } from './types';
 
@@ -339,6 +340,9 @@ class GoogleAuthStore {
       if (outcome.changed_local) {
         likedStore.songs = outcome.liked_songs;
         playlistStore.playlists = outcome.playlists;
+        if (outcome.pinned_artists) {
+          artistStore.pinnedArtists = outcome.pinned_artists;
+        }
         tasteProfile.applyMergedSnapshot(outcome.taste_profile_json);
       }
 

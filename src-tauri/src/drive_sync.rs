@@ -1,6 +1,6 @@
 use crate::auth;
 use crate::library::{self, SyncMetadata};
-use crate::models::{Playlist, Song, SyncMergeOutcome};
+use crate::models::{PinnedArtist, Playlist, Song, SyncMergeOutcome};
 use crate::youtube::HTTP_CLIENT;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -77,6 +77,12 @@ pub struct DriveSyncSnapshot {
     pub playlists: Vec<Playlist>,
     #[serde(default)]
     pub deleted_playlists: HashMap<String, u64>,
+    #[serde(default)]
+    pub pinned_artists: Vec<PinnedArtist>,
+    #[serde(default)]
+    pub pinned_timestamps: HashMap<String, u64>,
+    #[serde(default)]
+    pub deleted_pinned_artists: HashMap<String, u64>,
     #[serde(default)]
     pub taste_profile: TasteProfilePayload,
 }
@@ -288,9 +294,18 @@ fn playlists_equal(a: &[Playlist], b: &[Playlist]) -> bool {
     a.iter().zip(b.iter()).all(|(pa, pb)| {
         pa.id == pb.id
             && pa.name == pb.name
+            && pa.kind == pb.kind
+            && pa.browse_id == pb.browse_id
             && playlist_effective_ts(pa) == playlist_effective_ts(pb)
             && song_fingerprints(&pa.songs) == song_fingerprints(&pb.songs)
     })
+}
+
+fn pinned_fingerprints(artists: &[PinnedArtist]) -> Vec<(&str, &str, u64)> {
+    artists
+        .iter()
+        .map(|a| (a.browse_id.as_str(), a.name.as_str(), a.pinned_at))
+        .collect()
 }
 
 fn taste_equal(a: &TasteProfilePayload, b: &TasteProfilePayload) -> bool {
@@ -303,6 +318,7 @@ fn taste_equal(a: &TasteProfilePayload, b: &TasteProfilePayload) -> bool {
 pub fn merge_snapshots(
     local_liked: &[Song],
     local_playlists: &[Playlist],
+    local_pinned: &[PinnedArtist],
     local_meta: &SyncMetadata,
     local_taste: &TasteProfilePayload,
     remote: Option<&DriveSyncSnapshot>,
@@ -322,6 +338,9 @@ pub fn merge_snapshots(
             deleted_liked: local_meta.deleted_liked.clone(),
             playlists: local_playlists.to_vec(),
             deleted_playlists: local_meta.deleted_playlists.clone(),
+            pinned_artists: local_pinned.to_vec(),
+            pinned_timestamps: local_meta.pinned_timestamps.clone(),
+            deleted_pinned_artists: local_meta.deleted_pinned_artists.clone(),
             taste_profile: local_taste.clone(),
         };
         for pl in &mut snapshot.playlists {
@@ -464,6 +483,90 @@ pub fn merge_snapshots(
             .then_with(|| a.id.cmp(&b.id))
     });
 
+    // --- 2b. Merge Pinned Artists with tombstones ---
+    let local_pin_map: HashMap<&str, &PinnedArtist> = local_pinned
+        .iter()
+        .map(|a| (a.browse_id.as_str(), a))
+        .collect();
+    let remote_pin_map: HashMap<&str, &PinnedArtist> = rem
+        .pinned_artists
+        .iter()
+        .map(|a| (a.browse_id.as_str(), a))
+        .collect();
+
+    let mut all_pin_ids: HashSet<String> = HashSet::new();
+    for a in local_pinned.iter().chain(rem.pinned_artists.iter()) {
+        all_pin_ids.insert(a.browse_id.clone());
+    }
+    for id in local_meta
+        .deleted_pinned_artists
+        .keys()
+        .chain(rem.deleted_pinned_artists.keys())
+    {
+        all_pin_ids.insert(id.clone());
+    }
+
+    let mut merged_pinned_with_ts: Vec<(u64, PinnedArtist)> = Vec::new();
+    let mut merged_pinned_timestamps: HashMap<String, u64> = HashMap::new();
+    let mut merged_deleted_pinned: HashMap<String, u64> = HashMap::new();
+
+    for id in all_pin_ids {
+        let l_art = local_pin_map.get(id.as_str()).copied();
+        let r_art = remote_pin_map.get(id.as_str()).copied();
+
+        let l_ts = if let Some(la) = l_art {
+            local_meta
+                .pinned_timestamps
+                .get(&id)
+                .copied()
+                .unwrap_or_else(|| la.pinned_at.max(1))
+        } else {
+            0
+        };
+        let r_ts = if let Some(ra) = r_art {
+            rem.pinned_timestamps
+                .get(&id)
+                .copied()
+                .unwrap_or_else(|| ra.pinned_at.max(1))
+        } else {
+            0
+        };
+
+        let l_del = local_meta
+            .deleted_pinned_artists
+            .get(&id)
+            .copied()
+            .unwrap_or(0);
+        let r_del = rem.deleted_pinned_artists.get(&id).copied().unwrap_or(0);
+
+        let best_ts = l_ts.max(r_ts);
+        let best_del = l_del.max(r_del);
+
+        if best_ts > best_del {
+            let mut winner = match (l_art, r_art) {
+                (Some(la), Some(ra)) => {
+                    if r_ts > l_ts {
+                        ra.clone()
+                    } else {
+                        la.clone()
+                    }
+                }
+                (Some(la), None) => la.clone(),
+                (None, Some(ra)) => ra.clone(),
+                (None, None) => continue,
+            };
+            winner.pinned_at = best_ts;
+            merged_pinned_timestamps.insert(id, best_ts);
+            merged_pinned_with_ts.push((best_ts, winner));
+        } else if best_del > 0 {
+            merged_deleted_pinned.insert(id, best_del);
+        }
+    }
+
+    merged_pinned_with_ts
+        .sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.browse_id.cmp(&b.1.browse_id)));
+    let merged_pinned: Vec<PinnedArtist> = merged_pinned_with_ts.into_iter().map(|(_, a)| a).collect();
+
     // --- 3. Merge Taste Profile ---
     let merged_taste = merge_taste_profiles(local_taste, &rem.taste_profile);
 
@@ -471,10 +574,13 @@ pub fn merge_snapshots(
         liked_timestamps: merged_liked_timestamps.clone(),
         deleted_liked: merged_deleted_liked.clone(),
         deleted_playlists: merged_deleted_playlists.clone(),
+        pinned_timestamps: merged_pinned_timestamps.clone(),
+        deleted_pinned_artists: merged_deleted_pinned.clone(),
     };
 
     let changed_local = song_fingerprints(&merged_liked) != song_fingerprints(local_liked)
         || !playlists_equal(&merged_playlists, local_playlists)
+        || pinned_fingerprints(&merged_pinned) != pinned_fingerprints(local_pinned)
         || merged_meta != *local_meta
         || !taste_equal(&merged_taste, local_taste);
 
@@ -484,6 +590,9 @@ pub fn merge_snapshots(
         || merged_deleted_liked != rem.deleted_liked
         || !playlists_equal(&merged_playlists, &rem.playlists)
         || merged_deleted_playlists != rem.deleted_playlists
+        || pinned_fingerprints(&merged_pinned) != pinned_fingerprints(&rem.pinned_artists)
+        || merged_pinned_timestamps != rem.pinned_timestamps
+        || merged_deleted_pinned != rem.deleted_pinned_artists
         || !taste_equal(&merged_taste, &rem.taste_profile);
 
     let snapshot = DriveSyncSnapshot {
@@ -494,6 +603,9 @@ pub fn merge_snapshots(
         deleted_liked: merged_deleted_liked,
         playlists: merged_playlists,
         deleted_playlists: merged_deleted_playlists,
+        pinned_artists: merged_pinned,
+        pinned_timestamps: merged_pinned_timestamps,
+        deleted_pinned_artists: merged_deleted_pinned,
         taste_profile: merged_taste,
     };
 
@@ -720,12 +832,14 @@ pub async fn sync_with_drive(
     })
     .await?;
 
-    let (local_liked, local_playlists, local_meta) = library::export_sync_snapshot_parts()?;
+    let (local_liked, local_playlists, local_pinned, local_meta) =
+        library::export_sync_snapshot_parts()?;
     let local_taste = parse_taste_profile(local_taste_json);
 
     let (merged_snapshot, merged_meta, changed_local, changed_remote) = merge_snapshots(
         &local_liked,
         &local_playlists,
+        &local_pinned,
         &local_meta,
         &local_taste,
         remote_snapshot.as_ref(),
@@ -735,6 +849,7 @@ pub async fn sync_with_drive(
         library::apply_synced_library(
             merged_snapshot.liked_songs.clone(),
             merged_snapshot.playlists.clone(),
+            merged_snapshot.pinned_artists.clone(),
             merged_meta,
         )?;
     }
@@ -768,6 +883,7 @@ pub async fn sync_with_drive(
     Ok(SyncMergeOutcome {
         liked_songs: merged_snapshot.liked_songs,
         playlists: merged_snapshot.playlists,
+        pinned_artists: merged_snapshot.pinned_artists,
         taste_profile_json,
         synced_at,
         changed_local,
@@ -787,6 +903,7 @@ mod tests {
             album: "Album".to_string(),
             duration: "3:00".to_string(),
             thumb: String::new(),
+            ..Default::default()
         }
     }
 
@@ -797,6 +914,7 @@ mod tests {
             created_at: 100,
             updated_at,
             songs: song_ids.iter().map(|sid| song(sid, sid)).collect(),
+            ..Default::default()
         }
     }
 
@@ -825,10 +943,12 @@ mod tests {
             playlists: vec![],
             deleted_playlists: HashMap::new(),
             taste_profile: TasteProfilePayload::default(),
+            ..Default::default()
         };
 
         let (merged, _meta, changed_local, changed_remote) = merge_snapshots(
             &local_liked,
+            &[],
             &[],
             &local_meta,
             &TasteProfilePayload::default(),
@@ -867,11 +987,13 @@ mod tests {
             ],
             deleted_playlists: rem_del_pl,
             taste_profile: TasteProfilePayload::default(),
+            ..Default::default()
         };
 
         let (merged, _meta, changed_local, changed_remote) = merge_snapshots(
             &[],
             &local_pls,
+            &[],
             &local_meta,
             &TasteProfilePayload::default(),
             Some(&remote),
@@ -890,16 +1012,86 @@ mod tests {
         let (_merged2, _meta2, cl2, cr2) = merge_snapshots(
             &merged.liked_songs,
             &merged.playlists,
+            &merged.pinned_artists,
             &SyncMetadata {
                 liked_timestamps: merged.liked_timestamps.clone(),
                 deleted_liked: merged.deleted_liked.clone(),
                 deleted_playlists: merged.deleted_playlists.clone(),
+                pinned_timestamps: merged.pinned_timestamps.clone(),
+                deleted_pinned_artists: merged.deleted_pinned_artists.clone(),
             },
             &merged.taste_profile,
             Some(&merged),
         );
         assert!(!cl2);
         assert!(!cr2);
+    }
+
+    #[test]
+    fn test_merge_pinned_artists_with_tombstones() {
+        let local_pinned = vec![
+            PinnedArtist {
+                browse_id: "UC1".into(),
+                name: "Artist One".into(),
+                thumb: "t1".into(),
+                subscribers: "1M".into(),
+                pinned_at: 200,
+            },
+            PinnedArtist {
+                browse_id: "UC_unpinned_remote".into(),
+                name: "Artist Two".into(),
+                thumb: "".into(),
+                subscribers: "".into(),
+                pinned_at: 100,
+            },
+        ];
+        let mut local_meta = SyncMetadata::default();
+        local_meta.pinned_timestamps.insert("UC1".into(), 200);
+        local_meta.pinned_timestamps.insert("UC_unpinned_remote".into(), 100);
+        local_meta.deleted_pinned_artists.insert("UC_unpinned_local".into(), 300);
+
+        let mut rem_ts = HashMap::new();
+        rem_ts.insert("UC_unpinned_local".into(), 250);
+        rem_ts.insert("UC3".into(), 400);
+
+        let mut rem_del = HashMap::new();
+        rem_del.insert("UC_unpinned_remote".into(), 350);
+
+        let remote = DriveSyncSnapshot {
+            schema_version: SYNC_SCHEMA_VERSION,
+            updated_at: 400,
+            pinned_artists: vec![
+                PinnedArtist {
+                    browse_id: "UC_unpinned_local".into(),
+                    name: "Unpinned Local".into(),
+                    ..Default::default()
+                },
+                PinnedArtist {
+                    browse_id: "UC3".into(),
+                    name: "Artist Three".into(),
+                    pinned_at: 400,
+                    ..Default::default()
+                },
+            ],
+            pinned_timestamps: rem_ts,
+            deleted_pinned_artists: rem_del,
+            ..Default::default()
+        };
+
+        let (merged, _meta, changed_local, changed_remote) = merge_snapshots(
+            &[],
+            &[],
+            &local_pinned,
+            &local_meta,
+            &TasteProfilePayload::default(),
+            Some(&remote),
+        );
+        assert!(changed_local);
+        assert!(changed_remote);
+        let ids: Vec<&str> = merged.pinned_artists.iter().map(|a| a.browse_id.as_str()).collect();
+        assert_eq!(ids, vec!["UC3", "UC1"]);
+        assert_eq!(merged.deleted_pinned_artists.get("UC_unpinned_local").copied(), Some(300));
+        assert_eq!(merged.deleted_pinned_artists.get("UC_unpinned_remote").copied(), Some(350));
     }
 
     #[test]

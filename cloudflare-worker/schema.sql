@@ -117,3 +117,12 @@ CREATE TABLE IF NOT EXISTS download_counter_state (
   github_etag TEXT NOT NULL DEFAULT '',
   updated_at INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS user_profile_showcase (
+  sub TEXT PRIMARY KEY,
+  share_profile INTEGER NOT NULL DEFAULT 1,
+  pinned_artists_json TEXT NOT NULL DEFAULT '[]',
+  playlists_json TEXT NOT NULL DEFAULT '[]',
+  saved_albums_json TEXT NOT NULL DEFAULT '[]',
+  updated_at INTEGER NOT NULL DEFAULT 0
+);

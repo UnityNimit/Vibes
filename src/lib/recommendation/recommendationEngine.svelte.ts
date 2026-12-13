@@ -1,7 +1,8 @@
-import type { Song } from '../types';
+import { invoke } from '@tauri-apps/api/core';
+import type { ArtistDetail, ArtistPreview, CuratedPlaylistsPage, PlaylistPreview, RichSearchResult, Song } from '../types';
 import type { TrendingMood, RegionCode, PersistentFeedData } from './types';
 import { getCircadianInfo } from './circadian';
-import { getStoredRegionPreference, saveStoredRegionPreference } from './location';
+import { getStoredRegionPreference, resolveEffectiveCountryCode, saveStoredRegionPreference } from './location';
 import { tasteProfile } from './tasteProfile.svelte';
 import { trendingService } from './trendingService';
 import { recommendedService } from './recommendedService';
@@ -37,6 +38,16 @@ export class RecommendationEngine {
   oldToken = $state<string | null>(null);
   isOldLoading = $state<boolean>(false);
   isLoadingMoreOld = $state<boolean>(false);
+
+  // --- Artists To Follow & Popular Curated Playlists ---
+  suggestedArtists = $state<ArtistPreview[]>([]);
+  isArtistsLoading = $state<boolean>(false);
+  isLoadingMoreArtists = $state<boolean>(false);
+  popularPlaylists = $state<PlaylistPreview[]>([]);
+  isPlaylistsLoading = $state<boolean>(false);
+  private visitedArtistGraphIds = new Set<string>();
+  private artistSeedPoolIdx = 0;
+  private artistQueryContinuations = new Map<string, string | null>();
 
   // --- Dynamic Search Tags & Sync Meta ---
   recommendedSearches = $state<string[]>([]);
@@ -95,6 +106,8 @@ export class RecommendationEngine {
         this.newToken = feed.newToken || null;
         this.oldSongs = (feed.oldSongs || []).map(s => ({ ...s, thumb: this.sanitizeThumb(s.thumb) }));
         this.oldToken = feed.oldToken || null;
+        this.suggestedArtists = (feed.suggestedArtists || []).map(a => ({ ...a, thumb: this.sanitizeThumb(a.thumb) }));
+        this.popularPlaylists = (feed.popularPlaylists || []).map(p => ({ ...p, thumb: this.sanitizeThumb(p.thumb) }));
         this.recommendedSearches = feed.recommendedSearches || [];
         this.lastUpdated = feed.lastUpdated || 0;
         if (feed.trendingMood) this.trendingMood = feed.trendingMood;
@@ -117,6 +130,8 @@ export class RecommendationEngine {
         newToken: this.newToken,
         oldSongs: this.oldSongs.slice(0, 60),
         oldToken: this.oldToken,
+        suggestedArtists: this.suggestedArtists.slice(0, 24),
+        popularPlaylists: this.popularPlaylists.slice(0, 24),
         recommendedSearches: this.recommendedSearches,
         lastUpdated: nextUpdated,
         trendingMood: this.trendingMood,
@@ -466,6 +481,13 @@ export class RecommendationEngine {
         await Promise.allSettled(missingTasks);
       }
     }
+
+    if (this.popularPlaylists.length < 4 && !this.isPlaylistsLoading) {
+      void this.refreshPopularPlaylists(false);
+    }
+    if (this.suggestedArtists.length < 6 && !this.isArtistsLoading) {
+      void this.refreshSuggestedArtists(false);
+    }
   }
 
   async refreshAllFeeds(force = true) {
@@ -476,23 +498,252 @@ export class RecommendationEngine {
       // Stagger: Trending + Recommended first (the top 2 carousels visible in viewport)
       await Promise.allSettled([
         this.refreshTrending(force),
-        this.refreshRecommended(force)
+        this.refreshRecommended(force),
+        this.refreshPopularPlaylists(force)
       ]);
       const hasPrimary = this.trendingSongs.length > 0 || this.recommendedSongs.length > 0;
       this.persistFeed(false, hasPrimary);
 
-      // New To You and Old Ones staggered slightly so network pipe doesn't congest
+      // New To You, Old Ones & Artists to Follow staggered slightly so network pipe doesn't congest
       await Promise.allSettled([
         this.refreshNewToYou(force),
         this.refreshOldOnes(force),
+        this.refreshSuggestedArtists(force),
         this.updateRecommendedSearches()
       ]);
       const hasAnyFeed =
-        hasPrimary || this.newSongs.length > 0 || this.oldSongs.length > 0;
+        hasPrimary || this.newSongs.length > 0 || this.oldSongs.length > 0 || this.suggestedArtists.length > 0;
       this.persistFeed(true, hasAnyFeed);
     } finally {
       this.isRefreshingAll = false;
       this.isRefreshing = false;
+    }
+  }
+
+  async refreshPopularPlaylists(force = false) {
+    if (this.isPlaylistsLoading) return;
+    if (!force && this.popularPlaylists.length >= 6) return;
+    if (typeof window === 'undefined' || !(window as any).__TAURI_INTERNALS__) return;
+    this.isPlaylistsLoading = true;
+    try {
+      const countryCode = resolveEffectiveCountryCode(this.trendingRegion);
+      const page = await invoke<CuratedPlaylistsPage>('get_curated_playlists', {
+        countryCode,
+        params: null
+      });
+      const collected: PlaylistPreview[] = [];
+      const seen = new Set<string>();
+      for (const shelf of page?.shelves || []) {
+        for (const pl of shelf.playlists || []) {
+          if (!pl?.browse_id || seen.has(pl.browse_id)) continue;
+          seen.add(pl.browse_id);
+          collected.push({ ...pl, thumb: this.sanitizeThumb(pl.thumb) });
+        }
+      }
+      if (collected.length > 0) {
+        this.popularPlaylists = collected.slice(0, 24);
+        this.persistFeed(false, false);
+      }
+    } catch (e) {
+      console.error('[RecommendationEngine] refreshPopularPlaylists error:', e);
+    } finally {
+      this.isPlaylistsLoading = false;
+    }
+  }
+
+  async refreshSuggestedArtists(force = false) {
+    if (this.isArtistsLoading) return;
+    if (!force && this.suggestedArtists.length >= 8) return;
+    if (typeof window === 'undefined' || !(window as any).__TAURI_INTERNALS__) return;
+    this.isArtistsLoading = true;
+    try {
+      const seedIds = new Map<string, string>();
+      const addSeedFromSong = (s?: Song) => {
+        if (!s?.artist) return;
+        const primary = s.artist.split(',')[0].trim();
+        const lower = primary.toLowerCase();
+        if (!primary || lower === 'unknown artist' || lower === 'various artists') return;
+        if (s.artist_id && s.artist_id.startsWith('UC') && !seedIds.has(s.artist_id)) {
+          seedIds.set(s.artist_id, primary);
+        }
+      };
+      for (const h of tasteProfile.history.slice(0, 20)) addSeedFromSong(h.song);
+      for (const s of this.recommendedSongs.slice(0, 12)) addSeedFromSong(s);
+      for (const s of this.trendingSongs.slice(0, 12)) addSeedFromSong(s);
+
+      const candidateMap = new Map<string, ArtistPreview>();
+      const pushArtist = (a?: ArtistPreview | null) => {
+        if (!a?.browse_id || !a.browse_id.startsWith('UC') || !a.name) return;
+        const lower = a.name.trim().toLowerCase();
+        if (!lower || lower === 'unknown artist' || lower === 'various artists') return;
+        if (!candidateMap.has(a.browse_id)) {
+          candidateMap.set(a.browse_id, {
+            ...a,
+            thumb: this.sanitizeThumb(a.thumb)
+          });
+        }
+      };
+
+      const idTasks = Array.from(seedIds.keys())
+        .slice(0, 2)
+        .map((id) =>
+          invoke<ArtistDetail>('browse_artist', { browseId: id })
+            .then((detail) => {
+              for (const sim of detail.similar_artists || []) pushArtist(sim);
+              pushArtist({
+                browse_id: detail.browse_id,
+                name: detail.name,
+                thumb: detail.thumb,
+                subtitle: detail.monthly_listeners || (detail.subscribers ? `${detail.subscribers} subscribers` : 'Artist')
+              });
+            })
+            .catch(() => {})
+        );
+
+      const nameSeeds: string[] = [];
+      const seenSeeds = new Set<string>();
+      const pushSeedName = (raw?: string) => {
+        if (!raw) return;
+        const clean = raw.split(',')[0].trim();
+        const lower = clean.toLowerCase();
+        if (!clean || lower === 'unknown artist' || lower === 'various artists' || seenSeeds.has(lower)) return;
+        seenSeeds.add(lower);
+        nameSeeds.push(clean);
+      };
+      for (const a of tasteProfile.getTopArtists(4)) pushSeedName(a);
+      for (const s of this.recommendedSongs.slice(0, 6)) pushSeedName(s.artist);
+      for (const s of this.trendingSongs.slice(0, 6)) pushSeedName(s.artist);
+      for (const fallback of ['The Weeknd', 'Billie Eilish', 'Arijit Singh', 'Daft Punk']) {
+        if (nameSeeds.length >= 4) break;
+        pushSeedName(fallback);
+      }
+
+      const searchTasks = nameSeeds.slice(0, 3).map((q) =>
+        invoke<RichSearchResult>('search_music_rich', { query: q, scope: 'artists' })
+          .then((res) => {
+            for (const art of (res?.artists || []).slice(0, 6)) {
+              pushArtist(art);
+            }
+          })
+          .catch(() => {})
+      );
+
+      await Promise.allSettled([...idTasks, ...searchTasks]);
+
+      if (force) {
+        this.visitedArtistGraphIds.clear();
+        this.artistQueryContinuations.clear();
+        this.artistSeedPoolIdx = 0;
+      }
+      const merged = Array.from(candidateMap.values());
+      if (merged.length > 0) {
+        // Light shuffle beyond top matches when force-refreshing so Artists to Follow stays lively
+        if (force && merged.length > 4) {
+          for (let i = merged.length - 1; i > 2; i--) {
+            const j = 2 + Math.floor(Math.random() * (i - 1));
+            [merged[i], merged[j]] = [merged[j], merged[i]];
+          }
+        }
+        this.suggestedArtists = merged;
+        this.persistFeed(false, false);
+      }
+    } catch (e) {
+      console.error('[RecommendationEngine] refreshSuggestedArtists error:', e);
+    } finally {
+      this.isArtistsLoading = false;
+    }
+  }
+
+  async loadMoreSuggestedArtists() {
+    if (this.isLoadingMoreArtists || this.isArtistsLoading) return;
+    if (typeof window === 'undefined' || !(window as any).__TAURI_INTERNALS__) return;
+    this.isLoadingMoreArtists = true;
+    try {
+      const existing = new Set(this.suggestedArtists.map((a) => a.browse_id));
+      const additions: ArtistPreview[] = [];
+      const pushArtist = (a?: ArtistPreview | null) => {
+        if (!a?.browse_id || !a.browse_id.startsWith('UC') || !a.name) return;
+        const lower = a.name.trim().toLowerCase();
+        if (!lower || lower === 'unknown artist' || lower === 'various artists') return;
+        if (existing.has(a.browse_id)) return;
+        existing.add(a.browse_id);
+        additions.push({
+          ...a,
+          thumb: this.sanitizeThumb(a.thumb)
+        });
+      };
+
+      // Phase 1: Walk similarity graph of unvisited artists already in the feed
+      const unvisited = this.suggestedArtists
+        .map((a) => a.browse_id)
+        .filter((id) => id.startsWith('UC') && !this.visitedArtistGraphIds.has(id));
+
+      for (const id of unvisited.slice(0, 3)) {
+        if (additions.length >= 16) break;
+        this.visitedArtistGraphIds.add(id);
+        try {
+          const detail = await invoke<ArtistDetail>('browse_artist', { browseId: id });
+          for (const sim of detail?.similar_artists || []) {
+            pushArtist(sim);
+          }
+        } catch {
+          // ignore single artist failures
+        }
+      }
+
+      // Phase 2: Query diverse artist pools (with continuation tracking)
+      if (additions.length < 10) {
+        const dynamicSeeds: string[] = [
+          ...tasteProfile.getTopArtists(6),
+          'Pop Artists',
+          'Indie Artists',
+          'Hip Hop Artists',
+          'Electronic Music Artists',
+          'R&B Soul Artists',
+          'Rock Alternative Artists',
+          'Bollywood Singers',
+          'K-Pop Groups',
+          'Latin Music Artists',
+          'Jazz Classical Artists'
+        ];
+        let attempts = 0;
+        while (additions.length < 14 && attempts < 4 && dynamicSeeds.length > 0) {
+          attempts++;
+          const q = dynamicSeeds[this.artistSeedPoolIdx % dynamicSeeds.length];
+          this.artistSeedPoolIdx++;
+          try {
+            let res: RichSearchResult | null = null;
+            if (this.artistQueryContinuations.has(q)) {
+              const tok = this.artistQueryContinuations.get(q);
+              if (!tok) continue;
+              res = await invoke<RichSearchResult>('search_music_rich_scope_more', {
+                continuationToken: tok,
+                scope: 'artists'
+              });
+            } else {
+              res = await invoke<RichSearchResult>('search_music_rich', {
+                query: q,
+                scope: 'artists'
+              });
+            }
+            this.artistQueryContinuations.set(q, res?.artists_continuation ?? null);
+            for (const art of res?.artists || []) {
+              pushArtist(art);
+            }
+          } catch {
+            // ignore transient search errors
+          }
+        }
+      }
+
+      if (additions.length > 0) {
+        this.suggestedArtists = [...this.suggestedArtists, ...additions];
+        this.persistFeed(false, false);
+      }
+    } catch (e) {
+      console.error('[RecommendationEngine] loadMoreSuggestedArtists error:', e);
+    } finally {
+      this.isLoadingMoreArtists = false;
     }
   }
 }

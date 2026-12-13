@@ -9,6 +9,7 @@ import {
 } from './crypto';
 import type {
   Env,
+  FriendProfileResponse,
   FriendWithPresence,
   PendingFriendRequestItem,
   PendingJoinRequest,
@@ -21,6 +22,7 @@ import {
   MAX_FRIENDS,
   MAX_OUTGOING_REQUESTS,
   buildDesktopTokenExchangeParams,
+  buildFriendProfileDerivedData,
   clampText,
   emptyPublicPresence,
   isQuotaOrTransientDoError,
@@ -34,6 +36,9 @@ import {
   sanitizeHistoryList,
   sanitizeJamCode,
   sanitizePlayCounts,
+  sanitizeShowcaseAlbums,
+  sanitizeShowcaseArtists,
+  sanitizeShowcasePlaylists,
   sanitizeSongSnapshot,
   sanitizeUsageDevices,
 } from './validation';
@@ -385,6 +390,24 @@ async function fetchFriendPresenceBatch(
 const GITHUB_RELEASES_API = 'https://api.github.com/repos/unitynimit/Vibes/releases?per_page=100';
 const DOWNLOAD_SYNC_COOLDOWN_MS = 120_000;
 let downloadSchemaInitialized = false;
+let showcaseSchemaInitialized = false;
+
+async function ensureShowcaseSchema(db: D1Database): Promise<void> {
+  if (showcaseSchemaInitialized) return;
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS user_profile_showcase (
+        sub TEXT PRIMARY KEY,
+        share_profile INTEGER NOT NULL DEFAULT 1,
+        pinned_artists_json TEXT NOT NULL DEFAULT '[]',
+        playlists_json TEXT NOT NULL DEFAULT '[]',
+        saved_albums_json TEXT NOT NULL DEFAULT '[]',
+        updated_at INTEGER NOT NULL DEFAULT 0
+      )`
+    )
+    .run();
+  showcaseSchemaInitialized = true;
+}
 
 async function ensureDownloadSchema(db: D1Database): Promise<void> {
   if (downloadSchemaInitialized) return;
@@ -711,21 +734,35 @@ export default {
 
       // 5. Profile & Privacy Settings
       if (path === '/v1/me' && request.method === 'GET') {
-        const row = await env.DB.prepare('SELECT * FROM users WHERE sub = ?')
-          .bind(claims.sub)
-          .first<DbUserRow>();
+        await ensureShowcaseSchema(env.DB);
+        const [row, showcaseRow] = await Promise.all([
+          env.DB.prepare('SELECT * FROM users WHERE sub = ?').bind(claims.sub).first<DbUserRow>(),
+          env.DB.prepare('SELECT share_profile FROM user_profile_showcase WHERE sub = ?')
+            .bind(claims.sub)
+            .first<{ share_profile: number }>(),
+        ]);
         if (!row) return jsonError('User not found', 404);
-        return jsonOk({ user: toUserProfile(row) });
+        return jsonOk({
+          user: {
+            ...toUserProfile(row),
+            shareProfile: showcaseRow ? showcaseRow.share_profile === 1 : true,
+          },
+        });
       }
 
       if (path === '/v1/me/privacy' && request.method === 'PATCH') {
+        await ensureShowcaseSchema(env.DB);
         const body = (await request.json()) as {
           shareListening?: boolean;
           allowJoinRequests?: boolean;
+          shareProfile?: boolean;
         };
-        const row = await env.DB.prepare('SELECT * FROM users WHERE sub = ?')
-          .bind(claims.sub)
-          .first<DbUserRow>();
+        const [row, showcaseRow] = await Promise.all([
+          env.DB.prepare('SELECT * FROM users WHERE sub = ?').bind(claims.sub).first<DbUserRow>(),
+          env.DB.prepare('SELECT share_profile FROM user_profile_showcase WHERE sub = ?')
+            .bind(claims.sub)
+            .first<{ share_profile: number }>(),
+        ]);
         if (!row) return jsonError('User not found', 404);
 
         const share =
@@ -736,12 +773,33 @@ export default {
           typeof body.allowJoinRequests === 'boolean'
             ? body.allowJoinRequests
             : row.allow_join_requests === 1;
+        const shareProfile =
+          typeof body.shareProfile === 'boolean'
+            ? body.shareProfile
+            : showcaseRow
+              ? showcaseRow.share_profile === 1
+              : true;
+        const now = Date.now();
 
-        await env.DB.prepare(
-          'UPDATE users SET share_listening = ?, allow_join_requests = ?, updated_at = ? WHERE sub = ?'
-        )
-          .bind(share ? 1 : 0, allowJoin ? 1 : 0, Date.now(), claims.sub)
-          .run();
+        const writes: D1PreparedStatement[] = [
+          env.DB.prepare(
+            'UPDATE users SET share_listening = ?, allow_join_requests = ?, updated_at = ? WHERE sub = ?'
+          ).bind(share ? 1 : 0, allowJoin ? 1 : 0, now, claims.sub),
+        ];
+
+        if (typeof body.shareProfile === 'boolean') {
+          writes.push(
+            env.DB.prepare(
+              `INSERT INTO user_profile_showcase (sub, share_profile, updated_at)
+               VALUES (?, ?, ?)
+               ON CONFLICT(sub) DO UPDATE SET
+                 share_profile = excluded.share_profile,
+                 updated_at = excluded.updated_at`
+            ).bind(claims.sub, shareProfile ? 1 : 0, now)
+          );
+        }
+
+        await env.DB.batch(writes);
 
         if (!isDoInCooldown()) {
           try {
@@ -761,7 +819,69 @@ export default {
             ...toUserProfile(row),
             shareListening: share,
             allowJoinRequests: allowJoin,
+            shareProfile,
           },
+        });
+      }
+
+      if (path === '/v1/me/showcase' && request.method === 'PUT') {
+        await ensureShowcaseSchema(env.DB);
+        const body = (await request.json().catch(() => ({}))) as {
+          pinnedArtists?: unknown;
+          playlists?: unknown;
+          savedAlbums?: unknown;
+          shareProfile?: unknown;
+        };
+
+        const pinnedArtists = sanitizeShowcaseArtists(body.pinnedArtists);
+        const playlists = sanitizeShowcasePlaylists(body.playlists);
+        const savedAlbums = sanitizeShowcaseAlbums(body.savedAlbums);
+
+        const existing = await env.DB.prepare(
+          'SELECT share_profile FROM user_profile_showcase WHERE sub = ?'
+        )
+          .bind(claims.sub)
+          .first<{ share_profile: number }>();
+
+        const shareProfile =
+          typeof body.shareProfile === 'boolean'
+            ? body.shareProfile
+            : existing
+              ? existing.share_profile === 1
+              : true;
+        const now = Date.now();
+
+        await env.DB.prepare(
+          `INSERT INTO user_profile_showcase (
+             sub, share_profile, pinned_artists_json, playlists_json, saved_albums_json, updated_at
+           )
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(sub) DO UPDATE SET
+             share_profile = excluded.share_profile,
+             pinned_artists_json = excluded.pinned_artists_json,
+             playlists_json = excluded.playlists_json,
+             saved_albums_json = excluded.saved_albums_json,
+             updated_at = excluded.updated_at`
+        )
+          .bind(
+            claims.sub,
+            shareProfile ? 1 : 0,
+            JSON.stringify(pinnedArtists),
+            JSON.stringify(playlists),
+            JSON.stringify(savedAlbums),
+            now
+          )
+          .run();
+
+        return jsonOk({
+          ok: true,
+          shareProfile,
+          counts: {
+            pinnedArtists: pinnedArtists.length,
+            playlists: playlists.length,
+            savedAlbums: savedAlbums.length,
+          },
+          updatedAt: now,
         });
       }
 
@@ -1100,6 +1220,126 @@ export default {
         }
 
         return jsonOk({ status: 'accepted' });
+      }
+
+      // 8b. Friend Creator-Style Music Profile (mutual friends + privacy-gated)
+      const friendProfileMatch = path.match(/^\/v1\/friends\/([^/]+)\/profile$/);
+      if (friendProfileMatch && request.method === 'GET') {
+        const targetSub = decodeURIComponent(friendProfileMatch[1]);
+        if (!targetSub) return jsonError('Missing friend id', 400);
+
+        if (targetSub !== claims.sub) {
+          const friendship = await env.DB.prepare(
+            'SELECT 1 FROM friendships WHERE user_sub = ? AND friend_sub = ?'
+          )
+            .bind(claims.sub, targetSub)
+            .first();
+          if (!friendship) {
+            return jsonError('You must be friends to view this profile', 403);
+          }
+        }
+
+        await ensureShowcaseSchema(env.DB);
+
+        const [targetRow, showcaseRow, historyRow] = await Promise.all([
+          env.DB.prepare('SELECT * FROM users WHERE sub = ?').bind(targetSub).first<DbUserRow>(),
+          env.DB.prepare(
+            'SELECT share_profile, pinned_artists_json, playlists_json, saved_albums_json, updated_at FROM user_profile_showcase WHERE sub = ?'
+          )
+            .bind(targetSub)
+            .first<{
+              share_profile: number;
+              pinned_artists_json: string;
+              playlists_json: string;
+              saved_albums_json: string;
+              updated_at: number;
+            }>(),
+          env.DB.prepare(
+            'SELECT history_json, usage_json, play_counts_json, updated_at FROM user_history WHERE sub = ?'
+          )
+            .bind(targetSub)
+            .first<{
+              history_json: string;
+              usage_json: string;
+              play_counts_json: string;
+              updated_at: number;
+            }>(),
+        ]);
+
+        if (!targetRow) return jsonError('Friend not found', 404);
+
+        const [friendWithPresence] = await fetchFriendPresenceBatch(env, [targetRow]);
+        const shareProfile = showcaseRow ? showcaseRow.share_profile === 1 : true;
+        const isGhost = Boolean(friendWithPresence.presence.ghostMode) || targetRow.share_listening === 0;
+
+        if (!shareProfile) {
+          const emptyResp: FriendProfileResponse = {
+            friend: {
+              ...toUserProfile(targetRow),
+              shareProfile: false,
+            },
+            presence: friendWithPresence.presence,
+            shareProfile: false,
+            isGhost,
+            stats: {
+              totalSecondsAllTime: 0,
+              totalSecondsWeek: 0,
+              uniqueArtists: 0,
+              totalPlays: 0,
+              topArtists: [],
+            },
+            topSongs: [],
+            recentlyPlayed: [],
+            pinnedArtists: [],
+            playlists: [],
+            savedAlbums: [],
+            updatedAt: showcaseRow?.updated_at || targetRow.updated_at || 0,
+          };
+          return jsonOk(emptyResp);
+        }
+
+        let rawHistory: unknown = [];
+        let rawUsage: unknown = {};
+        let rawCounts: unknown = {};
+        if (historyRow) {
+          try { rawHistory = JSON.parse(historyRow.history_json || '[]'); } catch {}
+          try { rawUsage = JSON.parse(historyRow.usage_json || '{}'); } catch {}
+          try { rawCounts = JSON.parse(historyRow.play_counts_json || '{}'); } catch {}
+        }
+
+        let rawPinnedArtists: unknown = [];
+        let rawPlaylists: unknown = [];
+        let rawAlbums: unknown = [];
+        if (showcaseRow) {
+          try { rawPinnedArtists = JSON.parse(showcaseRow.pinned_artists_json || '[]'); } catch {}
+          try { rawPlaylists = JSON.parse(showcaseRow.playlists_json || '[]'); } catch {}
+          try { rawAlbums = JSON.parse(showcaseRow.saved_albums_json || '[]'); } catch {}
+        }
+
+        const derived = buildFriendProfileDerivedData(
+          sanitizeHistoryList(rawHistory),
+          sanitizePlayCounts(rawCounts),
+          sanitizeUsageDevices(rawUsage)
+        );
+
+        const resp: FriendProfileResponse = {
+          friend: {
+            ...toUserProfile(targetRow),
+            shareProfile: true,
+          },
+          presence: friendWithPresence.presence,
+          shareProfile: true,
+          isGhost,
+          stats: derived.stats,
+          topSongs: derived.topSongs,
+          // Avoid leaking live timestamps if the friend is currently in Ghost mode
+          recentlyPlayed: isGhost ? [] : derived.recentlyPlayed,
+          pinnedArtists: sanitizeShowcaseArtists(rawPinnedArtists),
+          playlists: sanitizeShowcasePlaylists(rawPlaylists),
+          savedAlbums: sanitizeShowcaseAlbums(rawAlbums),
+          updatedAt: Math.max(showcaseRow?.updated_at || 0, historyRow?.updated_at || 0),
+        };
+        return jsonOk(resp);
       }
 
       // 9. Remove Friend

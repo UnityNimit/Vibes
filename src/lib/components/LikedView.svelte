@@ -12,6 +12,15 @@
   import type { Song } from '../types';
 
   let isMobileView = $state(isMobile());
+  let visibleLimit = $state<number>(100);
+
+  function handleScroll(e: Event) {
+    const el = e.currentTarget as HTMLElement;
+    if (!el) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 800 && visibleLimit < likedStore.songs.length) {
+      visibleLimit += 100;
+    }
+  }
 
   onMount(() => {
     isMobileView = isMobile();
@@ -30,7 +39,10 @@
   }
 </script>
 
-<div class="flex-1 h-full overflow-y-auto px-3 sm:px-6 pt-2 sm:pt-3 pb-28 flex flex-col gap-5 select-none font-sans bg-black w-full smooth-scroll-container">
+<div
+  onscroll={handleScroll}
+  class="flex-1 h-full overflow-y-auto px-3 sm:px-6 pt-2 sm:pt-3 pb-28 flex flex-col gap-5 select-none font-sans bg-black w-full smooth-scroll-container"
+>
   <!-- Minimalist Header (Full Width, Zero Partition Line) -->
   <div class="flex items-center justify-between min-h-10 -mb-2 w-full select-none">
     <p class="text-xs text-neutral-500 font-mono">
@@ -58,7 +70,7 @@
       {/if}
 
       <!-- Result Rows -->
-      {#each likedStore.songs as song, i (song.id ?? i)}
+      {#each likedStore.songs.slice(0, visibleLimit) as song, i (song.id ?? i)}
         {#if isMobileView}
           <!-- Android Mobile Track Row: Pure Track (Art + Title/Artist) + Time + Remove Action -->
           <div

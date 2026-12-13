@@ -49,6 +49,14 @@ class MobilePlayerMorphController {
   private settledState: 'closed' | 'open' | null = null;
   private onCommitCallback: ((open: boolean) => void) | null = null;
   private onDragStartCallback: (() => void) | null = null;
+  private onSettledOpenChangeCallback: ((settledOpen: boolean) => void) | null = null;
+  private lastNotifiedSettledOpen = false;
+
+  private notifySettledOpen(val: boolean) {
+    if (this.lastNotifiedSettledOpen === val) return;
+    this.lastNotifiedSettledOpen = val;
+    this.onSettledOpenChangeCallback?.(val);
+  }
 
   private readonly SPRING_OMEGA = 15.8;
 
@@ -66,6 +74,11 @@ class MobilePlayerMorphController {
 
   setOnDragStart(cb: (() => void) | null) {
     this.onDragStartCallback = cb;
+  }
+
+  setOnSettledOpenChange(cb: ((settledOpen: boolean) => void) | null) {
+    this.onSettledOpenChangeCallback = cb;
+    cb?.(this.settledState === 'open' && !this.isDragging);
   }
 
   /** Registers the mobile bottom navigation bar so it fades/glides in sync with the mini player. */
@@ -415,12 +428,15 @@ class MobilePlayerMorphController {
       }
       if (this.sheetSurfaceEl) {
         this.sheetSurfaceEl.style.opacity = '0';
-        this.sheetSurfaceEl.style.borderTopLeftRadius = '28px';
-        this.sheetSurfaceEl.style.borderTopRightRadius = '28px';
+        this.sheetSurfaceEl.style.borderTopLeftRadius = '34px';
+        this.sheetSurfaceEl.style.borderTopRightRadius = '34px';
+        (this.sheetSurfaceEl.style as any).cornerShape = 'squircle';
       }
       if (this.heroArtTransformEl) {
         this.heroArtTransformEl.style.transform = '';
         this.heroArtTransformEl.style.borderRadius = '';
+        (this.heroArtTransformEl.style as any).cornerShape = '';
+        this.heroArtTransformEl.style.clipPath = '';
       }
       if (this.heroVinylEl) {
         this.heroVinylEl.style.opacity = '0';
@@ -457,6 +473,7 @@ class MobilePlayerMorphController {
     if (allowSettle && p >= 0.9995 && !this.isDragging && this.targetP === 1) {
       if (this.settledState === 'open') return;
       this.settledState = 'open';
+      this.notifySettledOpen(true);
       this.appliedSheetY = 0;
       this.appliedBarY = 0;
 
@@ -482,10 +499,15 @@ class MobilePlayerMorphController {
         this.sheetSurfaceEl.style.opacity = '1';
         this.sheetSurfaceEl.style.borderTopLeftRadius = '0px';
         this.sheetSurfaceEl.style.borderTopRightRadius = '0px';
+        (this.sheetSurfaceEl.style as any).cornerShape = '';
       }
       if (this.heroArtTransformEl) {
         this.heroArtTransformEl.style.transform = '';
         this.heroArtTransformEl.style.borderRadius = '';
+        (this.heroArtTransformEl.style as any).cornerShape = '';
+        const supportsSquircle =
+          typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('corner-shape', 'squircle');
+        this.heroArtTransformEl.style.clipPath = supportsSquircle ? '' : 'url(#vibes-sq-art)';
       }
       if (this.heroVinylEl) {
         this.heroVinylEl.style.opacity = '0';
@@ -520,6 +542,7 @@ class MobilePlayerMorphController {
     }
 
     this.settledState = null;
+    this.notifySettledOpen(false);
     const vhNow = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 800;
     const geom = this.geom && this.geom.viewportH === vhNow ? this.geom : this.captureGeometry();
     const sheetY = (1 - p) * geom.dragSpan;
@@ -531,7 +554,8 @@ class MobilePlayerMorphController {
       const shellOpacity = lerp(1, 0.72, p);
       this.appShellEl.style.transform = `scale(${shellScale.toFixed(4)}) translateZ(0)`;
       this.appShellEl.style.opacity = shellOpacity.toFixed(3);
-      this.appShellEl.style.borderRadius = p > 0.01 && p < 0.99 ? '18px' : '';
+      this.appShellEl.style.borderRadius = p > 0.01 && p < 0.99 ? '22px' : '';
+      (this.appShellEl.style as any).cornerShape = p > 0.01 && p < 0.99 ? 'squircle' : '';
     }
 
     // 2. Backdrop scrim
@@ -552,23 +576,26 @@ class MobilePlayerMorphController {
 
     if (this.sheetSurfaceEl) {
       const surfaceAlpha = clamp(p * 4.4, 0, 1);
-      const topCorner = (1 - smoothstep(0.55, 1.0, p)) * 28;
+      const topCorner = (1 - smoothstep(0.55, 1.0, p)) * 34;
       this.sheetSurfaceEl.style.opacity = surfaceAlpha.toFixed(3);
       this.sheetSurfaceEl.style.borderTopLeftRadius = `${topCorner.toFixed(1)}px`;
       this.sheetSurfaceEl.style.borderTopRightRadius = `${topCorner.toFixed(1)}px`;
+      (this.sheetSurfaceEl.style as any).cornerShape = 'squircle';
     }
 
-    // 4. Shared Hero Artwork Morph (rotating circular disc <-> upright rounded-2xl album art)
+    // 4. Shared Hero Artwork Morph (rotating circular disc <-> upright Apple squircle album art)
     if (this.heroArtTransformEl) {
       const scale = lerp(geom.miniSize / Math.max(1, geom.fullSize), 1, p);
       const tx = (1 - p) * (geom.miniCx - geom.fullCx);
       const ty = (1 - p) * (geom.miniCy - geom.fullCy) - sheetY;
       const shapeT = smoothstep(0.08, 0.94, p);
-      const radiusPx = lerp(geom.fullSize * 0.5, 16, shapeT);
+      const radiusPx = lerp(geom.fullSize * 0.5, 24, shapeT);
       const angleT = smoothstep(0.02, 0.9, p);
       const rotDeg = (1 - angleT) * this.morphAngleDeg;
       this.heroArtTransformEl.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${scale.toFixed(4)}) rotate(${rotDeg.toFixed(2)}deg)`;
       this.heroArtTransformEl.style.borderRadius = `${radiusPx.toFixed(1)}px`;
+      (this.heroArtTransformEl.style as any).cornerShape = shapeT < 0.14 ? 'round' : 'squircle';
+      this.heroArtTransformEl.style.clipPath = '';
     }
 
     if (this.heroVinylEl) {

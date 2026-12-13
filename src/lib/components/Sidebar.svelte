@@ -7,12 +7,13 @@
     currentTab: 'search' | 'liked' | 'saved' | 'playlists' | 'jam' | 'settings' | 'history' | 'now_playing';
     onSelectTab: (tab: 'search' | 'liked' | 'saved' | 'playlists' | 'jam' | 'settings' | 'history' | 'now_playing') => void;
     paused?: boolean;
+    topSpacer?: boolean;
   }
 
-  let { currentTab, onSelectTab, paused = false }: Props = $props();
+  let { currentTab, onSelectTab, paused = false, topSpacer = false }: Props = $props();
 </script>
 
-<aside class="w-12 sm:w-16 h-full bg-black border-none flex flex-col items-center pt-2 sm:pt-3 pb-28 select-none flex-shrink-0 font-sans z-30">
+<aside class="w-12 sm:w-16 h-full bg-black border-none flex flex-col items-center {topSpacer ? 'pt-14 sm:pt-[4.75rem]' : 'pt-2 sm:pt-3'} pb-28 select-none flex-shrink-0 font-sans z-30">
   <!-- Navigation Icons (Icon-Only, Clean Color-Only Selection, No Containers) -->
   <nav class="flex flex-col items-center gap-2.5 sm:gap-3 w-full px-1 sm:px-2">
     <!-- Search Tab -->

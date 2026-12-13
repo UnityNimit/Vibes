@@ -1,5 +1,5 @@
 use crate::cache::get_app_dir;
-use crate::models::{Playlist, Song};
+use crate::models::{PinnedArtist, Playlist, Song};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -17,10 +17,15 @@ pub struct SyncMetadata {
     pub deleted_liked: HashMap<String, u64>,
     #[serde(default)]
     pub deleted_playlists: HashMap<String, u64>,
+    #[serde(default)]
+    pub pinned_timestamps: HashMap<String, u64>,
+    #[serde(default)]
+    pub deleted_pinned_artists: HashMap<String, u64>,
 }
 
 static FAVORITES_CACHE: LazyLock<Mutex<Option<Vec<Song>>>> = LazyLock::new(|| Mutex::new(None));
 static PLAYLISTS_CACHE: LazyLock<Mutex<Option<Vec<Playlist>>>> = LazyLock::new(|| Mutex::new(None));
+static PINNED_ARTISTS_CACHE: LazyLock<Mutex<Option<Vec<PinnedArtist>>>> = LazyLock::new(|| Mutex::new(None));
 static SYNC_META_CACHE: LazyLock<Mutex<Option<SyncMetadata>>> = LazyLock::new(|| Mutex::new(None));
 
 fn now_secs() -> u64 {
@@ -75,6 +80,7 @@ where
     if f(meta) {
         prune_tombstones(&mut meta.deleted_liked);
         prune_tombstones(&mut meta.deleted_playlists);
+        prune_tombstones(&mut meta.deleted_pinned_artists);
         if let Ok(json_str) = serde_json::to_string(meta) {
             enqueue_write(get_sync_meta_file(), json_str);
         }
@@ -270,6 +276,11 @@ pub fn create_playlist(name: String) -> Result<Playlist, String> {
             created_at: now,
             updated_at: now,
             songs: Vec::new(),
+            kind: "playlist".to_string(),
+            browse_id: None,
+            artist: None,
+            year: None,
+            cover_thumb: None,
         };
         playlists.push(playlist.clone());
         Ok((playlist, true))
@@ -281,6 +292,9 @@ pub fn create_playlist(name: String) -> Result<Playlist, String> {
 
 pub fn add_playlist(mut playlist: Playlist) -> Result<Playlist, String> {
     playlist.name = clamp_imported_playlist_name(&playlist.name);
+    if playlist.kind.trim().is_empty() {
+        playlist.kind = "playlist".to_string();
+    }
     if playlist.updated_at == 0 {
         playlist.updated_at = playlist.created_at.max(now_secs());
     }
@@ -296,6 +310,143 @@ pub fn add_playlist(mut playlist: Playlist) -> Result<Playlist, String> {
     let added_id = added.id.clone();
     with_sync_meta_mut(|meta| meta.deleted_playlists.remove(&added_id).is_some());
     Ok(added)
+}
+
+pub fn make_album_playlist_id(browse_id: &str) -> String {
+    let clean: String = browse_id
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    format!("alb_{}", clean)
+}
+
+/// Saves or unsaves an album as a library Playlist (`kind = "album"`, deterministic `alb_<browse_id>` ID).
+/// Returns `true` if now saved, `false` if unsaved.
+pub fn toggle_save_album_playlist(mut album_playlist: Playlist) -> Result<bool, String> {
+    let browse_id = album_playlist
+        .browse_id
+        .clone()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let target_id = if !browse_id.is_empty() {
+        make_album_playlist_id(&browse_id)
+    } else if !album_playlist.id.trim().is_empty() {
+        album_playlist.id.trim().to_string()
+    } else {
+        return Err("Album identifier is missing".to_string());
+    };
+
+    album_playlist.id = target_id.clone();
+    album_playlist.kind = "album".to_string();
+    album_playlist.name = clamp_imported_playlist_name(&album_playlist.name);
+
+    let mut existed_ts = 0u64;
+    let saved = with_playlists_mut(|playlists| {
+        if let Some(pos) = playlists.iter().position(|p| p.id == target_id) {
+            let removed = playlists.remove(pos);
+            existed_ts = removed.updated_at.max(removed.created_at);
+            Ok((false, true))
+        } else {
+            let now = now_secs();
+            if album_playlist.created_at == 0 {
+                album_playlist.created_at = now;
+            }
+            album_playlist.updated_at = now.max(album_playlist.updated_at);
+            playlists.insert(0, album_playlist);
+            Ok((true, true))
+        }
+    })?;
+
+    with_sync_meta_mut(|meta| {
+        if saved {
+            meta.deleted_playlists.remove(&target_id).is_some()
+        } else {
+            let old_del = meta.deleted_playlists.get(&target_id).copied().unwrap_or(0);
+            meta.deleted_playlists
+                .insert(target_id, bump_ts(existed_ts.max(old_del)));
+            true
+        }
+    });
+
+    Ok(saved)
+}
+
+pub fn get_pinned_artists_file() -> PathBuf {
+    get_app_dir().join("pinned_artists.json")
+}
+
+fn load_pinned_artists_unlocked() -> Result<Vec<PinnedArtist>, String> {
+    let file = get_pinned_artists_file();
+    if !file.exists() {
+        return Ok(Vec::new());
+    }
+    let data = fs::read_to_string(&file).map_err(|e| format!("Failed to read pinned artists: {}", e))?;
+    let list: Vec<PinnedArtist> =
+        serde_json::from_str(&data).map_err(|e| format!("Failed to parse pinned artists: {}", e))?;
+    Ok(list)
+}
+
+pub fn get_pinned_artists() -> Result<Vec<PinnedArtist>, String> {
+    let mut guard = PINNED_ARTISTS_CACHE
+        .lock()
+        .map_err(|_| "Pinned artists lock poisoned".to_string())?;
+    if guard.is_none() {
+        *guard = Some(load_pinned_artists_unlocked()?);
+    }
+    Ok(guard.as_ref().unwrap().clone())
+}
+
+pub fn toggle_pin_artist(mut artist: PinnedArtist) -> Result<bool, String> {
+    let browse_id = artist.browse_id.trim().to_string();
+    if browse_id.is_empty() {
+        return Err("Artist browse_id is empty".to_string());
+    }
+    artist.browse_id = browse_id.clone();
+
+    let (pinned, prev_ts) = {
+        let mut guard = PINNED_ARTISTS_CACHE
+            .lock()
+            .map_err(|_| "Pinned artists lock poisoned".to_string())?;
+        if guard.is_none() {
+            *guard = Some(load_pinned_artists_unlocked()?);
+        }
+        let list = guard.as_mut().unwrap();
+        let (pinned, prev_ts) = if let Some(pos) = list.iter().position(|a| a.browse_id == browse_id) {
+            let removed = list.remove(pos);
+            (false, removed.pinned_at)
+        } else {
+            let now = now_secs();
+            if artist.pinned_at == 0 {
+                artist.pinned_at = now;
+            }
+            list.insert(0, artist);
+            (true, 0)
+        };
+        let json_str = serde_json::to_string(list)
+            .map_err(|e| format!("Failed to serialize pinned artists: {}", e))?;
+        enqueue_write(get_pinned_artists_file(), json_str);
+        (pinned, prev_ts)
+    };
+
+    with_sync_meta_mut(|meta| {
+        if pinned {
+            let old_del = meta.deleted_pinned_artists.remove(&browse_id).unwrap_or(0);
+            let old_ts = meta.pinned_timestamps.get(&browse_id).copied().unwrap_or(0);
+            meta.pinned_timestamps
+                .insert(browse_id, bump_ts(old_del.max(old_ts)));
+            true
+        } else {
+            let old_ts = meta.pinned_timestamps.remove(&browse_id).unwrap_or(0);
+            let old_del = meta.deleted_pinned_artists.get(&browse_id).copied().unwrap_or(0);
+            meta.deleted_pinned_artists
+                .insert(browse_id, bump_ts(prev_ts.max(old_ts).max(old_del)));
+            true
+        }
+    });
+
+    Ok(pinned)
 }
 
 pub fn delete_playlist(id: &str) -> Result<(), String> {
@@ -362,11 +513,12 @@ pub fn remove_from_playlist(playlist_id: &str, song_id: &str) -> Result<(), Stri
     })
 }
 
-/// Returns a consistent snapshot of `(liked_songs, playlists, sync_meta)` and
+/// Returns a consistent snapshot of `(liked_songs, playlists, pinned_artists, sync_meta)` and
 /// backfills timestamps once for legacy items that pre-date sync metadata.
-pub fn export_sync_snapshot_parts() -> Result<(Vec<Song>, Vec<Playlist>, SyncMetadata), String> {
+pub fn export_sync_snapshot_parts() -> Result<(Vec<Song>, Vec<Playlist>, Vec<PinnedArtist>, SyncMetadata), String> {
     let songs = get_favorites()?;
     let mut playlists = get_playlists()?;
+    let mut pinned = get_pinned_artists()?;
     let now = now_secs();
 
     let mut meta = {
@@ -387,6 +539,14 @@ pub fn export_sync_snapshot_parts() -> Result<(Vec<Song>, Vec<Playlist>, SyncMet
             backfilled_meta = true;
         }
     }
+    for (idx, artist) in pinned.iter_mut().enumerate() {
+        if !meta.pinned_timestamps.contains_key(&artist.browse_id) {
+            let ts = artist.pinned_at.max(now.saturating_sub(idx as u64).max(1));
+            artist.pinned_at = ts;
+            meta.pinned_timestamps.insert(artist.browse_id.clone(), ts);
+            backfilled_meta = true;
+        }
+    }
 
     let mut backfilled_playlists = false;
     for pl in playlists.iter_mut() {
@@ -400,6 +560,9 @@ pub fn export_sync_snapshot_parts() -> Result<(Vec<Song>, Vec<Playlist>, SyncMet
         with_sync_meta_mut(|m| {
             for (k, v) in &meta.liked_timestamps {
                 m.liked_timestamps.entry(k.clone()).or_insert(*v);
+            }
+            for (k, v) in &meta.pinned_timestamps {
+                m.pinned_timestamps.entry(k.clone()).or_insert(*v);
             }
             true
         });
@@ -415,22 +578,26 @@ pub fn export_sync_snapshot_parts() -> Result<(Vec<Song>, Vec<Playlist>, SyncMet
         });
     }
 
-    Ok((songs, playlists, meta))
+    Ok((songs, playlists, pinned, meta))
 }
 
 /// Atomically applies merged sync state to caches and enqueues disk writes.
 pub fn apply_synced_library(
     liked_songs: Vec<Song>,
     playlists: Vec<Playlist>,
+    pinned_artists: Vec<PinnedArtist>,
     mut sync_meta: SyncMetadata,
 ) -> Result<(), String> {
     prune_tombstones(&mut sync_meta.deleted_liked);
     prune_tombstones(&mut sync_meta.deleted_playlists);
+    prune_tombstones(&mut sync_meta.deleted_pinned_artists);
 
     let fav_json = serde_json::to_string(&liked_songs)
         .map_err(|e| format!("Failed to serialize synced favorites: {}", e))?;
     let pl_json = serde_json::to_string(&playlists)
         .map_err(|e| format!("Failed to serialize synced playlists: {}", e))?;
+    let pinned_json = serde_json::to_string(&pinned_artists)
+        .map_err(|e| format!("Failed to serialize synced pinned artists: {}", e))?;
     let meta_json = serde_json::to_string(&sync_meta)
         .map_err(|e| format!("Failed to serialize sync metadata: {}", e))?;
 
@@ -441,16 +608,21 @@ pub fn apply_synced_library(
         let mut pl_guard = PLAYLISTS_CACHE
             .lock()
             .map_err(|_| "Playlists lock poisoned".to_string())?;
+        let mut pinned_guard = PINNED_ARTISTS_CACHE
+            .lock()
+            .map_err(|_| "Pinned artists lock poisoned".to_string())?;
         let mut meta_guard = SYNC_META_CACHE
             .lock()
             .map_err(|_| "Sync meta lock poisoned".to_string())?;
         *fav_guard = Some(liked_songs);
         *pl_guard = Some(playlists);
+        *pinned_guard = Some(pinned_artists);
         *meta_guard = Some(sync_meta);
     }
 
     enqueue_write(get_fav_file(), fav_json);
     enqueue_write(get_playlists_file(), pl_json);
+    enqueue_write(get_pinned_artists_file(), pinned_json);
     enqueue_write(get_sync_meta_file(), meta_json);
     Ok(())
 }

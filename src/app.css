@@ -388,8 +388,118 @@ input[type="range"]::-webkit-slider-thumb {
 }
 
 /* Mobile Experimental UI: leave clearance for BottomNavBar (+ stacked BottomPlayer when active) */
+html.is-mobile[data-experimental-ui="true"] .exp-scroll-pb,
 html.is-mobile[data-experimental-ui="true"] main .overflow-y-auto.pb-28 {
-  padding-bottom: var(--exp-scroll-pb, calc(9.5rem + env(safe-area-inset-bottom, 0px)));
+  padding-bottom: var(--exp-scroll-pb, calc(9.85rem + env(safe-area-inset-bottom, 0px)));
 }
+
+/* ==========================================================================
+   GPU-ACCELERATED GHOST SHIMMER SKELETONS (Theme-Aware Monochromatic + Accent)
+   Pure transform3d sweep — zero layout/paint thrashing on mobile & desktop
+   ========================================================================== */
+@keyframes vibes-shimmer-sweep {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+.vibes-ghost {
+  position: relative;
+  overflow: hidden;
+  background-color: rgba(255, 255, 255, 0.055);
+}
+
+.vibes-ghost::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translate3d(-100%, 0, 0);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.05) 35%,
+    var(--accent-subtle, rgba(255, 255, 255, 0.09)) 50%,
+    rgba(255, 255, 255, 0.05) 65%,
+    transparent 100%
+  );
+  animation: vibes-shimmer-sweep 1.25s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vibes-ghost::after {
+    animation: none !important;
+    opacity: 0.35;
+    transform: none;
+  }
+}
+
+/* ==========================================================================
+   APPLE CONTINUOUS G2 SQUIRCLE ARCHITECTURE
+   - Native GPU corner-shape: squircle on modern Chromium / WebView2 / Android WebView
+   - Proportional corner-smoothing radius tuning for plush designer silhouettes
+   - SVG objectBoundingBox G2 superellipse clip-path fallback for older WebViews
+   - Preserves crisp pure circles & capsules for .rounded-full
+   ========================================================================== */
+@supports (corner-shape: squircle) {
+  :root {
+    --radius-sm: 0.34rem;
+    --radius-md: 0.54rem;
+    --radius-lg: 0.72rem;
+    --radius-xl: 1.08rem;
+    --radius-2xl: 1.48rem;
+    --radius-3xl: 2.15rem;
+  }
+
+  .rounded,
+  .rounded-sm,
+  .rounded-md,
+  .rounded-lg,
+  .rounded-xl,
+  .rounded-2xl,
+  .rounded-3xl,
+  .rounded-t-3xl,
+  .vibes-squircle {
+    corner-shape: squircle;
+  }
+
+  .rounded-full {
+    corner-shape: round;
+  }
+}
+
+@supports not (corner-shape: squircle) {
+  :root {
+    --radius-lg: 0.625rem;
+    --radius-xl: 0.92rem;
+    --radius-2xl: 1.25rem;
+    --radius-3xl: 1.75rem;
+  }
+
+  .aspect-square.rounded-xl:not(.rounded-full):not([data-squircle-morph]),
+  .aspect-square.rounded-2xl:not(.rounded-full):not([data-squircle-morph]),
+  .aspect-square.rounded-3xl:not(.rounded-full):not([data-squircle-morph]),
+  .vibes-squircle-art:not([data-squircle-morph]) {
+    clip-path: url(#vibes-sq-art);
+  }
+
+  .aspect-square.rounded-lg:not(.rounded-full):not([data-squircle-morph]),
+  .aspect-square.rounded-md:not(.rounded-full):not([data-squircle-morph]),
+  .w-9.h-9:is(.rounded-md, .rounded-lg, .rounded-xl),
+  .w-10.h-10:is(.rounded-md, .rounded-lg, .rounded-xl),
+  .w-11.h-11:is(.rounded-md, .rounded-lg, .rounded-xl),
+  .w-12.h-12:is(.rounded-md, .rounded-lg, .rounded-xl),
+  .w-14.h-14:is(.rounded-md, .rounded-lg, .rounded-xl),
+  .w-16.h-16:is(.rounded-md, .rounded-lg, .rounded-xl, .rounded-2xl),
+  .w-20.h-20:is(.rounded-md, .rounded-lg, .rounded-xl, .rounded-2xl) {
+    clip-path: url(#vibes-sq-thumb);
+  }
+}
+
+
 
 

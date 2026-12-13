@@ -131,3 +131,55 @@ export function getHighQualityThumbCandidates(
 
   return candidates;
 }
+
+export interface HighlightSegment {
+  text: string;
+  match: boolean;
+}
+
+/**
+ * Splits `text` into matched and unmatched segments for case-insensitive highlighting
+ * without innerHTML injection risks.
+ */
+export function splitHighlightParts(text: string, query: string): HighlightSegment[] {
+  const source = text || '';
+  const q = (query || '').trim();
+  if (!q || !source) {
+    return [{ text: source, match: false }];
+  }
+  const lowerSrc = source.toLowerCase();
+  const lowerQ = q.toLowerCase();
+  const segments: HighlightSegment[] = [];
+  let cursor = 0;
+  let idx = lowerSrc.indexOf(lowerQ, cursor);
+
+  if (idx === -1) {
+    // Try matching first significant word token if multi-word partial match exists
+    const tokens = lowerQ.split(/\s+/).filter((t) => t.length >= 2);
+    for (const tok of tokens) {
+      const tIdx = lowerSrc.indexOf(tok);
+      if (tIdx !== -1) {
+        if (tIdx > 0) segments.push({ text: source.slice(0, tIdx), match: false });
+        segments.push({ text: source.slice(tIdx, tIdx + tok.length), match: true });
+        if (tIdx + tok.length < source.length) {
+          segments.push({ text: source.slice(tIdx + tok.length), match: false });
+        }
+        return segments;
+      }
+    }
+    return [{ text: source, match: false }];
+  }
+
+  while (idx !== -1) {
+    if (idx > cursor) {
+      segments.push({ text: source.slice(cursor, idx), match: false });
+    }
+    segments.push({ text: source.slice(idx, idx + q.length), match: true });
+    cursor = idx + q.length;
+    idx = lowerSrc.indexOf(lowerQ, cursor);
+  }
+  if (cursor < source.length) {
+    segments.push({ text: source.slice(cursor), match: false });
+  }
+  return segments;
+}

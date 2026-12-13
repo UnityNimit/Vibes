@@ -168,6 +168,9 @@ class JamStore {
   peerCount = $state<number>(0);
   errorMessage = $state<string>('');
   isModalOpen = $state<boolean>(false);
+  joinCodeDraft = $state<string>('');
+  isHostingAction = $state<boolean>(false);
+  isJoiningAction = $state<boolean>(false);
 
   // Collaborative settings
   allowGuestControls = $state<boolean>(true);
@@ -2136,6 +2139,42 @@ class JamStore {
     this.driftMs = 0;
     this.rttMs = 0;
     this.errorMessage = '';
+    this.isHostingAction = false;
+    this.isJoiningAction = false;
+  }
+
+  async startHostFromUi(): Promise<string | null> {
+    if (this.isHostingAction) return null;
+    this.isHostingAction = true;
+    try {
+      const code = await this.hostJam();
+      if (code) {
+        navigationStore.showToastNotification(`Jam started • ${code}`, 1500, 'accent');
+        return code;
+      }
+      navigationStore.showToastNotification('Host failed', 1600, 'error');
+      return null;
+    } finally {
+      this.isHostingAction = false;
+    }
+  }
+
+  async joinFromDraftUi(rawCode?: string): Promise<boolean> {
+    const code = (rawCode ?? this.joinCodeDraft).trim().toUpperCase();
+    if (!code || this.isJoiningAction) return false;
+    this.isJoiningAction = true;
+    try {
+      const success = await this.joinJam(code);
+      if (success) {
+        this.joinCodeDraft = '';
+        navigationStore.showToastNotification('Joined Jam', 1400, 'accent');
+      } else {
+        navigationStore.showToastNotification(this.errorMessage || 'Room not found', 1800, 'error');
+      }
+      return success;
+    } finally {
+      this.isJoiningAction = false;
+    }
   }
 }
 

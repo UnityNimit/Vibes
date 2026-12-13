@@ -11,23 +11,34 @@ use cache::{
     download_song_async, get_cache_dir, get_cached_file, get_cached_songs, get_cache_stats,
 };
 use library::{
-    create_playlist as lib_create_playlist, delete_playlist as lib_delete_playlist, get_favorites,
-    get_playlists as lib_get_playlists, is_favorite,
+    add_playlist as lib_add_playlist, create_playlist as lib_create_playlist,
+    delete_playlist as lib_delete_playlist, get_favorites,
+    get_pinned_artists as lib_get_pinned_artists, get_playlists as lib_get_playlists, is_favorite,
     remove_from_playlist as lib_remove_from_playlist, rename_playlist as lib_rename_playlist,
     toggle_favorite, toggle_in_playlist as lib_toggle_in_playlist,
+    toggle_pin_artist as lib_toggle_pin_artist,
+    toggle_save_album_playlist as lib_toggle_save_album_playlist,
 };
 use lyrics::fetch_lyrics;
 use models::{
-    CacheItem, CacheStats, GoogleAuthProof, GoogleAuthStatus, LyricsResult, MobileOAuthPrep,
-    Playlist, SearchPage, Song, StreamResult, SyncMergeOutcome,
+    AlbumDetail, ArtistDetail, CacheItem, CacheStats, CuratedPlaylistsPage, GoogleAuthProof,
+    GoogleAuthStatus, LyricsResult, MobileOAuthPrep, PinnedArtist, Playlist, PlaylistDetail,
+    RichSearchResult, SearchPage, Song, SongVideoHighlight, StreamResult, SyncMergeOutcome,
 };
 use tauri::Emitter;
 use youtube::{
+    browse_album as yt_browse_album, browse_artist as yt_browse_artist,
+    browse_playlist as yt_browse_playlist, browse_playlist_more as yt_browse_playlist_more,
+    get_curated_playlists as yt_get_curated_playlists,
     get_more_similar_songs as fetch_more_similar_songs,
-    get_new_releases as fetch_new_releases,
-    get_similar_songs as fetch_similar_songs,
-    get_suggestions, get_trending_feed as fetch_trending_feed, invalidate_stream_cache, resolve_stream_url_force,
-    search_continuation, search_songs,
+    get_new_releases as fetch_new_releases, get_similar_songs as fetch_similar_songs,
+    get_suggestions, get_trending_feed as fetch_trending_feed, invalidate_stream_cache,
+    resolve_album_by_name as yt_resolve_album_by_name,
+    resolve_artist_by_name as yt_resolve_artist_by_name,
+    resolve_song_video_highlight as yt_resolve_song_video_highlight, resolve_stream_url_force,
+    search_continuation, search_music_rich as yt_search_music_rich,
+    search_music_rich_scope_more as yt_search_music_rich_scope_more,
+    search_music_rich_songs_more as yt_search_music_rich_songs_more, search_songs,
 };
 use tauri::Manager;
 
@@ -267,6 +278,107 @@ async fn import_external_playlist(url: String) -> Result<Playlist, String> {
 }
 
 #[tauri::command]
+async fn search_music_rich(query: String, scope: Option<String>) -> Result<RichSearchResult, String> {
+    yt_search_music_rich(&query, scope.as_deref().unwrap_or("all")).await
+}
+
+#[tauri::command]
+async fn search_music_rich_more(continuation_token: String) -> Result<SearchPage, String> {
+    yt_search_music_rich_songs_more(&continuation_token).await
+}
+
+#[tauri::command]
+async fn search_music_rich_scope_more(
+    continuation_token: String,
+    scope: String,
+) -> Result<RichSearchResult, String> {
+    yt_search_music_rich_scope_more(&continuation_token, &scope).await
+}
+
+#[tauri::command]
+async fn browse_artist(browse_id: String) -> Result<ArtistDetail, String> {
+    yt_browse_artist(&browse_id).await
+}
+
+#[tauri::command]
+async fn browse_album(browse_id: String) -> Result<AlbumDetail, String> {
+    yt_browse_album(&browse_id).await
+}
+
+#[tauri::command]
+async fn browse_playlist(browse_id: String) -> Result<PlaylistDetail, String> {
+    yt_browse_playlist(&browse_id).await
+}
+
+#[tauri::command]
+async fn browse_playlist_more(continuation_token: String) -> Result<SearchPage, String> {
+    yt_browse_playlist_more(&continuation_token).await
+}
+
+#[tauri::command]
+async fn get_curated_playlists(
+    country_code: Option<String>,
+    params: Option<String>,
+) -> Result<CuratedPlaylistsPage, String> {
+    yt_get_curated_playlists(country_code.as_deref(), params.as_deref()).await
+}
+
+#[tauri::command]
+async fn resolve_artist_by_name(name: String) -> Result<String, String> {
+    yt_resolve_artist_by_name(&name).await
+}
+
+#[tauri::command]
+async fn resolve_album_by_name(album: String, artist: Option<String>) -> Result<String, String> {
+    yt_resolve_album_by_name(&album, artist.as_deref()).await
+}
+
+#[tauri::command]
+async fn resolve_song_video_highlight(
+    song_id: String,
+    title: String,
+    artist: String,
+) -> Result<Option<SongVideoHighlight>, String> {
+    yt_resolve_song_video_highlight(&song_id, &title, &artist).await
+}
+
+#[tauri::command]
+fn toggle_save_album(album_playlist: Playlist) -> Result<bool, String> {
+    lib_toggle_save_album_playlist(album_playlist)
+}
+
+#[tauri::command]
+fn save_browse_playlist(detail: PlaylistDetail) -> Result<Playlist, String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let pl = Playlist {
+        id: format!("pl_cur_{}_{}", now, detail.tracks.len()),
+        name: detail.title,
+        created_at: now,
+        updated_at: now,
+        songs: detail.tracks,
+        kind: "playlist".to_string(),
+        browse_id: Some(detail.browse_id),
+        artist: if detail.author.is_empty() { None } else { Some(detail.author) },
+        year: None,
+        cover_thumb: if detail.thumb.is_empty() { None } else { Some(detail.thumb) },
+    };
+    lib_add_playlist(pl)
+}
+
+#[tauri::command]
+fn get_pinned_artists() -> Result<Vec<PinnedArtist>, String> {
+    lib_get_pinned_artists()
+}
+
+#[tauri::command]
+fn toggle_pin_artist(artist: PinnedArtist) -> Result<bool, String> {
+    lib_toggle_pin_artist(artist)
+}
+
+#[tauri::command]
 async fn get_song_lyrics(title: String, artist: String, duration_secs: Option<u64>) -> Result<LyricsResult, String> {
     fetch_lyrics(&title, &artist, duration_secs).await
 }
@@ -449,6 +561,21 @@ pub fn run() {
             toggle_in_playlist,
             remove_from_playlist,
             import_external_playlist,
+            search_music_rich,
+            search_music_rich_more,
+            search_music_rich_scope_more,
+            browse_artist,
+            browse_album,
+            browse_playlist,
+            browse_playlist_more,
+            get_curated_playlists,
+            resolve_artist_by_name,
+            resolve_album_by_name,
+            resolve_song_video_highlight,
+            toggle_save_album,
+            save_browse_playlist,
+            get_pinned_artists,
+            toggle_pin_artist,
             get_song_lyrics,
             minimize_window,
             toggle_maximize_window,

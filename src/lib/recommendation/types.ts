@@ -1,4 +1,4 @@
-import type { Song } from '../types';
+import type { ArtistPreview, PlaylistPreview, Song } from '../types';
 
 export type TrendingMood =
   | 'all'
@@ -96,6 +96,8 @@ export interface PersistentFeedData {
   newToken: string | null;
   oldSongs: Song[];
   oldToken: string | null;
+  suggestedArtists?: ArtistPreview[];
+  popularPlaylists?: PlaylistPreview[];
   recommendedSearches: string[];
   lastUpdated: number;
   trendingMood?: TrendingMood;

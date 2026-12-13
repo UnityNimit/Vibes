@@ -22,3 +22,5 @@ client_secret_*.json
 client_*.apps.googleusercontent.com.plist
 cloudflare-worker/.wrangler/
 cloudflare-worker/dist/
+
+website-wasm/target/

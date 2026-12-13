@@ -1,6 +1,6 @@
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { Song, StreamResult, LyricLine, PlaybackContext, PlaybackSourceType, SearchPage } from './types';
+import type { Song, SongVideoHighlight, StreamResult, LyricLine, PlaybackContext, PlaybackSourceType, SearchPage } from './types';
 import { parseDurationToSeconds, cleanArtistName, getHighQualityThumbCandidates } from './utils';
 import { settings } from './settings.svelte';
 import { savedStore } from './savedStore.svelte';
@@ -44,6 +44,13 @@ class PlayerState {
   parsedLyrics = $state<LyricLine[]>([]);
   activeLyricIndex = $state<number>(-1);
   isLoadingLyrics = $state<boolean>(false);
+
+  // Full-Bleed Ambient Music Video Highlight State (Experimental UI)
+  videoHighlight = $state<SongVideoHighlight | null>(null);
+  isLoadingVideoHighlight = $state<boolean>(false);
+  private videoHighlightCache = new Map<string, { data: SongVideoHighlight | null; ts: number }>();
+  private pendingVideoHighlight = new Map<string, Promise<SongVideoHighlight | null>>();
+  private videoPrefetchTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Similar Songs Radio Queue (for continuous playback when playing from search & Similar panel discovery)
   similarSongs = $state<Song[]>([]);
@@ -558,7 +565,8 @@ class PlayerState {
   }
 
   async loadMoreSimilar() {
-    if (!this.similarContinuationToken || this.isLoadingMoreSimilar || this.isLoadingSimilar) return;
+    if (this.isLoadingMoreSimilar || this.isLoadingSimilar) return;
+    if (!this.similarContinuationToken && this.similarSongs.length === 0) return;
     const seedAtStart = this.similarSeedId;
     this.isLoadingMoreSimilar = true;
     try {
@@ -577,6 +585,24 @@ class PlayerState {
             existing.add(s.id);
             collected.push(s);
           }
+        }
+      }
+
+      // If radio continuation ends, seamlessly seed next radio hop from tail of similarSongs
+      if (collected.length < 8 && this.similarSongs.length > 0) {
+        const candidates = this.similarSongs.slice(-8).reverse();
+        for (const cand of candidates) {
+          if (collected.length >= 12) break;
+          try {
+            const res = await invoke<SearchPage>('get_similar_songs', { videoId: cand.id });
+            if (res.continuation_token) token = res.continuation_token;
+            for (const s of res.songs || []) {
+              if (!existing.has(s.id)) {
+                existing.add(s.id);
+                collected.push(s);
+              }
+            }
+          } catch (_) {}
         }
       }
 
@@ -825,13 +851,27 @@ class PlayerState {
     this.activeLyricIndex = -1;
     this.parsedLyrics = [];
     this.lyrics = { synced: null, plain: null };
+    this.videoHighlight = null;
+    if (this.videoPrefetchTimer) {
+      clearTimeout(this.videoPrefetchTimer);
+      this.videoPrefetchTimer = null;
+    }
 
     // Initialize cached status from local saved store & liked status from liked store
     this.isCached = savedStore.isSaved(safeSong.id);
     this.isLiked = likedStore.isLiked(safeSong.id);
 
-    // Fetch lyrics in background
+    // Fetch lyrics in background & pre-resolve video highlight slightly after audio stabilizes
     this.fetchLyrics(safeSong);
+    if (settings.experimentalUi && (typeof navigator === 'undefined' || navigator.onLine)) {
+      const targetSong = { ...safeSong };
+      this.videoPrefetchTimer = setTimeout(() => {
+        this.videoPrefetchTimer = null;
+        if (this.currentSong?.id === targetSong.id && settings.experimentalUi) {
+          void this.ensureVideoHighlightLoaded(targetSong);
+        }
+      }, 650);
+    }
 
     try {
       if (isRetryingSameSong) {
@@ -1065,6 +1105,11 @@ class PlayerState {
     this.parsedLyrics = [];
     this.activeLyricIndex = -1;
     this.lastSyncedPlayingState = null;
+    this.videoHighlight = null;
+    if (this.videoPrefetchTimer) {
+      clearTimeout(this.videoPrefetchTimer);
+      this.videoPrefetchTimer = null;
+    }
 
     if (typeof window !== 'undefined') {
       if ('mediaSession' in navigator) {
@@ -1457,6 +1502,7 @@ class PlayerState {
         this.lyrics = res;
         if (res.synced) {
           this.parsedLyrics = this.parseLyrics(res.synced);
+          this.refineVideoHighlightFromLyrics(safeSong.id);
         }
       }
       this.isLoadingLyrics = false;
@@ -1464,6 +1510,112 @@ class PlayerState {
       console.log('Lyrics not found:', err);
       this.isLoadingLyrics = false;
     });
+  }
+
+  private findChorusWindowFromLyrics(durationSecs: number): number | null {
+    if (!this.parsedLyrics || this.parsedLyrics.length < 6) return null;
+    const freq = new Map<string, number[]>();
+    for (const line of this.parsedLyrics) {
+      const norm = line.text
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (norm.length < 8) continue;
+      const list = freq.get(norm) ?? [];
+      list.push(line.time);
+      freq.set(norm, list);
+    }
+    const maxWindow = durationSecs > 25 ? durationSecs * 0.78 : Infinity;
+    const minWindow = durationSecs > 25 ? Math.max(8, durationSecs * 0.16) : 8;
+    let bestTime: number | null = null;
+    let bestRepeats = 1;
+    for (const times of freq.values()) {
+      if (times.length <= bestRepeats) continue;
+      // Pick first occurrence well inside main song body
+      const candidate = times.find((t) => t >= minWindow && t <= maxWindow) ?? times[0];
+      if (candidate >= 6) {
+        bestRepeats = times.length;
+        bestTime = candidate;
+      }
+    }
+    return bestTime;
+  }
+
+  private applyChorusRefinement(h: SongVideoHighlight | null): SongVideoHighlight | null {
+    if (!h || h.source !== 'mid') return h;
+    const chorusStart = this.findChorusWindowFromLyrics(h.duration_secs);
+    if (chorusStart === null) return h;
+    const clipLen = Math.min(14, Math.max(6, h.duration_secs - 4));
+    const clampedStart = Math.max(3, Math.min(chorusStart, Math.max(3, h.duration_secs - clipLen - 2)));
+    return {
+      ...h,
+      start_secs: clampedStart,
+      end_secs: Math.min(Math.max(clampedStart + 5, h.duration_secs - 1.5), clampedStart + clipLen),
+      source: 'chorus'
+    };
+  }
+
+  private refineVideoHighlightFromLyrics(songId: string) {
+    if (!this.videoHighlight || this.videoHighlight.song_id !== songId) return;
+    if (this.videoHighlight.source !== 'mid') return;
+    const refined = this.applyChorusRefinement(this.videoHighlight);
+    if (refined && refined.source === 'chorus') {
+      this.videoHighlight = refined;
+      this.videoHighlightCache.set(songId, { data: refined, ts: Date.now() });
+    }
+  }
+
+  async ensureVideoHighlightLoaded(targetSong?: Song): Promise<void> {
+    const song = targetSong ?? this.currentSong;
+    if (!song || !song.id || !settings.experimentalUi) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+    const cached = this.videoHighlightCache.get(song.id);
+    if (cached && Date.now() - cached.ts < 90 * 60 * 1000) {
+      if (this.currentSong?.id === song.id) {
+        this.videoHighlight = this.applyChorusRefinement(cached.data);
+      }
+      return;
+    }
+
+    let req = this.pendingVideoHighlight.get(song.id);
+    if (!req) {
+      if (this.currentSong?.id === song.id) {
+        this.isLoadingVideoHighlight = true;
+      }
+      req = invoke<SongVideoHighlight | null>('resolve_song_video_highlight', {
+        songId: song.id,
+        title: song.title,
+        artist: song.artist
+      })
+        .then((res) => {
+          const normalized = res ?? null;
+          if (this.videoHighlightCache.size >= 40) {
+            const oldest = this.videoHighlightCache.keys().next().value;
+            if (oldest) this.videoHighlightCache.delete(oldest);
+          }
+          this.videoHighlightCache.set(song.id, { data: normalized, ts: Date.now() });
+          this.pendingVideoHighlight.delete(song.id);
+          return normalized;
+        })
+        .catch(() => {
+          this.pendingVideoHighlight.delete(song.id);
+          return null;
+        });
+      this.pendingVideoHighlight.set(song.id, req);
+    }
+
+    try {
+      const res = await req;
+      if (this.currentSong?.id === song.id) {
+        this.videoHighlight = this.applyChorusRefinement(res);
+      }
+    } finally {
+      if (this.currentSong?.id === song.id) {
+        this.isLoadingVideoHighlight = false;
+      }
+    }
   }
 
   private armStallWatchdog() {

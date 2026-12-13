@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
+  import { isMobile } from '../platform';
+  import { settings } from '../settings.svelte';
   import { jamStore } from '../jamStore.svelte';
   import { player } from '../player.svelte';
   import { navigationStore } from '../navigationStore.svelte';
@@ -11,18 +14,21 @@
   import JamIcon from './JamIcon.svelte';
   import SquishSwitch from './SquishSwitch.svelte';
 
-  let joinCodeInput = $state<string>('');
+  let isMobileView = $state(isMobile());
+  let useExpMobile = $derived(isMobileView && settings.experimentalUi);
   let friendInput = $state<string>('');
   let serverUrlInput = $state<string>('');
   let isCopied = $state<boolean>(false);
-  let isHosting = $state<boolean>(false);
-  let isJoining = $state<boolean>(false);
   let showAddFriend = $state<boolean>(false);
   let isSubmittingFriend = $state<boolean>(false);
   let isConnectingServer = $state<boolean>(false);
   let confirmRemoveSub = $state<string | null>(null);
   let copyTimeout: ReturnType<typeof setTimeout> | null = null;
   let confirmRemoveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  onMount(() => {
+    isMobileView = isMobile();
+  });
 
   let isSelfOnline = $derived(socialStore.connectionState === 'connected');
   let isSelfGhostMode = $derived(!(socialStore.profile?.shareListening ?? socialStore.shareListeningLocal));
@@ -70,35 +76,11 @@
   }
 
   async function handleStartHost() {
-    if (isHosting) return;
-    isHosting = true;
-    try {
-      const code = await jamStore.hostJam();
-      if (code) {
-        navigationStore.showToastNotification(`Jam started • ${code}`, 1500, 'accent');
-      } else {
-        navigationStore.showToastNotification('Host failed', 1600, 'error');
-      }
-    } finally {
-      isHosting = false;
-    }
+    await jamStore.startHostFromUi();
   }
 
   async function handleJoin() {
-    const code = joinCodeInput.trim().toUpperCase();
-    if (!code || isJoining) return;
-    isJoining = true;
-    try {
-      const success = await jamStore.joinJam(code);
-      if (success) {
-        joinCodeInput = '';
-        navigationStore.showToastNotification('Joined Jam', 1400, 'accent');
-      } else {
-        navigationStore.showToastNotification(jamStore.errorMessage || 'Room not found', 1800, 'error');
-      }
-    } finally {
-      isJoining = false;
-    }
+    await jamStore.joinFromDraftUi();
   }
 
   function handleCopyCode() {
@@ -349,8 +331,8 @@
             {/if}
           </div>
         </div>
-      {:else}
-        <!-- Top Search-Style Code Entry + Compact Start Button -->
+      {:else if !useExpMobile}
+        <!-- Top Search-Style Code Entry + Compact Start Button (Desktop / Classic; Morphed into TopBar on Mobile Experimental) -->
         <div class="sticky top-0 z-20 bg-black pt-1 pb-2 -mx-1 px-1">
         <div class="flex items-center gap-2 w-full">
           <form
@@ -365,22 +347,22 @@
             <input
               type="text"
               maxlength="8"
-              bind:value={joinCodeInput}
-              oninput={() => { joinCodeInput = joinCodeInput.toUpperCase(); }}
+              bind:value={jamStore.joinCodeDraft}
+              oninput={() => { jamStore.joinCodeDraft = jamStore.joinCodeDraft.toUpperCase(); }}
               placeholder="Enter jam code"
               autocapitalize="characters"
               autocorrect="off"
               spellcheck="false"
-              class="w-full h-10 bg-[#0e0e11] text-white pl-10 pr-10 rounded-xl border-none outline-none focus:outline-none focus:ring-0 focus:border-none focus-visible:outline-none transition-colors placeholder:text-neutral-500 placeholder:font-sans placeholder:tracking-normal placeholder:normal-case shadow-none {joinCodeInput.trim() ? 'font-mono text-xs sm:text-sm uppercase tracking-[0.2em]' : 'font-sans text-xs sm:text-sm'}"
+              class="w-full h-10 bg-[#0e0e11] text-white pl-10 pr-10 rounded-xl border-none outline-none focus:outline-none focus:ring-0 focus:border-none focus-visible:outline-none transition-colors placeholder:text-neutral-500 placeholder:font-sans placeholder:tracking-normal placeholder:normal-case shadow-none {jamStore.joinCodeDraft.trim() ? 'font-mono text-xs sm:text-sm uppercase tracking-[0.2em]' : 'font-sans text-xs sm:text-sm'}"
             />
-            {#if joinCodeInput.trim()}
+            {#if jamStore.joinCodeDraft.trim()}
               <button
                 type="submit"
-                disabled={isJoining}
+                disabled={jamStore.isJoiningAction}
                 class="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg bg-white text-black hover:bg-neutral-200 active:scale-95 disabled:opacity-40 flex items-center justify-center transition-all cursor-pointer"
                 aria-label="Join Jam"
               >
-                {#if isJoining}
+                {#if jamStore.isJoiningAction}
                   <div class="w-3.5 h-3.5 border-2 border-black border-t-transparent rounded-full animate-spin"></div>
                 {:else}
                   <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
@@ -394,11 +376,11 @@
           <button
             type="button"
             onclick={handleStartHost}
-            disabled={isHosting}
+            disabled={jamStore.isHostingAction}
             class="h-10 px-3.5 rounded-xl bg-accent/12 hover:bg-accent/20 text-accent active:scale-95 disabled:opacity-50 text-xs sm:text-sm font-medium flex items-center gap-1.5 transition-all cursor-pointer shrink-0"
             aria-label="Start Jam"
           >
-            {#if isHosting}
+            {#if jamStore.isHostingAction}
               <div class="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin"></div>
             {:else}
               <JamIcon active={false} class="w-4 h-4" strokeWidth={2} />
@@ -608,17 +590,23 @@
               <div
                 class="group px-2 py-2 rounded-2xl hover:bg-white/[0.03] flex items-center justify-between gap-2.5 transition-all {isOnline ? 'opacity-100' : 'opacity-60 hover:opacity-90'}"
               >
-                <div class="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onpointerenter={() => navigationStore.prefetchFriend(friend.sub)}
+                  onclick={() => navigationStore.openFriend(friend)}
+                  class="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer group/profile active:scale-[0.99] transition-transform"
+                  title="View {friend.displayName}'s music profile"
+                >
                   <div class="relative shrink-0">
                     {#if friend.picture}
                       <img
                         src={friend.picture}
                         alt={friend.displayName}
                         referrerpolicy="no-referrer"
-                        class="w-9 h-9 rounded-full object-cover bg-white/10"
+                        class="w-9 h-9 rounded-full object-cover bg-white/10 group-hover/profile:ring-2 group-hover/profile:ring-accent/50 transition-all"
                       />
                     {:else}
-                      <div class="w-9 h-9 rounded-full bg-white/10 text-neutral-300 text-xs font-semibold flex items-center justify-center uppercase">
+                      <div class="w-9 h-9 rounded-full bg-white/10 text-neutral-300 text-xs font-semibold flex items-center justify-center uppercase group-hover/profile:ring-2 group-hover/profile:ring-accent/50 transition-all">
                         {(friend.displayName || 'G').slice(0, 1)}
                       </div>
                     {/if}
@@ -627,9 +615,9 @@
                     ></span>
                   </div>
 
-                  <div class="flex flex-col min-w-0">
+                  <div class="flex flex-col min-w-0 flex-1">
                     <div class="flex items-center gap-1.5 min-w-0">
-                      <span class="text-sm font-medium text-white truncate">{friend.displayName}</span>
+                      <span class="text-sm font-medium text-white truncate group-hover/profile:text-accent transition-colors">{friend.displayName}</span>
                       {#if friend.presence.jamCode}
                         <span class="px-1.5 py-0.5 rounded bg-accent/15 text-accent text-[9px] font-semibold uppercase tracking-wider shrink-0">
                           Jam
@@ -643,7 +631,7 @@
                       <span class="truncate">{formatPresenceSubtitle(friend)}</span>
                     </div>
                   </div>
-                </div>
+                </button>
 
                 <div class="flex items-center gap-1.5 shrink-0">
                   {#if inThisJam}

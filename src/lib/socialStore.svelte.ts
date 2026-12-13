@@ -5,9 +5,12 @@ import { navigationStore } from './navigationStore.svelte';
 import { player } from './player.svelte';
 import { jamStore } from './jamStore.svelte';
 import { tasteProfile } from './recommendation/tasteProfile.svelte';
+import { playlistStore } from './playlistStore.svelte';
+import { artistStore } from './artistStore.svelte';
 import type {
   FriendItem,
   FriendPresence,
+  FriendProfileData,
   GoogleAuthProof,
   PendingFriendRequest,
   PendingJoinRequest,
@@ -18,6 +21,7 @@ const GUEST_ID_KEY = 'vibes_guest_social_id_v1';
 const SESSION_CACHE_KEY = 'vibes_social_session_v1';
 const ENDPOINT_OVERRIDE_KEY = 'vibes_social_endpoint_v1';
 const SHARE_LISTENING_LOCAL_KEY = 'vibes_share_listening_v1';
+const SHARE_PROFILE_LOCAL_KEY = 'vibes_share_profile_v1';
 
 export type SocialConnectionState = 'unconfigured' | 'connecting' | 'connected' | 'offline';
 
@@ -58,7 +62,11 @@ class SocialStore {
   endpointUrl = $state<string>('');
   isLoadingFriends = $state<boolean>(false);
   shareListeningLocal = $state<boolean>(true);
+  shareProfileLocal = $state<boolean>(true);
   allowJoinRequestsLocal = $state<boolean>(true);
+  private showcaseSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  private showcaseSyncPromise: Promise<boolean> | null = null;
+  private lastShowcaseSyncedAt = 0;
   hasSession = $state<boolean>(false);
   realtimeMode = $state<'ws' | 'poll'>('ws');
 
@@ -121,12 +129,16 @@ class SocialStore {
     if (typeof window !== 'undefined') {
       const savedShare = localStorage.getItem(SHARE_LISTENING_LOCAL_KEY);
       if (savedShare === '0') this.shareListeningLocal = false;
+      const savedShareProfile = localStorage.getItem(SHARE_PROFILE_LOCAL_KEY);
+      if (savedShareProfile === '0') this.shareProfileLocal = false;
     }
   }
 
   init() {
     if (this.initialized || typeof window === 'undefined') return;
     this.initialized = true;
+
+    navigationStore.friendProfileResolver = (sub) => this.fetchFriendProfile(sub);
 
     jamStore.localIdentityResolver = () => ({
       name: this.displayName,
@@ -202,6 +214,14 @@ class SocialStore {
       if (this.endpointUrl && this.hasSession) {
         void this.syncHistoryNow();
       }
+    });
+    window.addEventListener('vibes:library-changed', () => {
+      if (!this.endpointUrl || !this.hasSession) return;
+      if (this.showcaseSyncTimer) clearTimeout(this.showcaseSyncTimer);
+      this.showcaseSyncTimer = setTimeout(() => {
+        this.showcaseSyncTimer = null;
+        void this.syncShowcaseNow(true);
+      }, 1200);
     });
 
     document.addEventListener('visibilitychange', () => {
@@ -450,6 +470,9 @@ class SocialStore {
         this.hasSession = true;
         this.profile = parsed.user;
         this.shareListeningLocal = parsed.user.shareListening;
+        if (typeof parsed.user.shareProfile === 'boolean') {
+          this.shareProfileLocal = parsed.user.shareProfile;
+        }
         this.allowJoinRequestsLocal = parsed.user.allowJoinRequests;
         if (this.friends.length === 0) {
           this.loadCachedFriends(identityKey);
@@ -614,6 +637,7 @@ class SocialStore {
       this.openWebSocket();
       this.pushPresenceImmediate();
       void this.syncHistoryNow();
+      void this.syncShowcaseNow();
       return friendsOk || this.ws?.readyState === WebSocket.OPEN;
     })().finally(() => {
       this.authPromise = null;
@@ -658,6 +682,9 @@ class SocialStore {
       this.hasSession = true;
       this.profile = data.user;
       this.shareListeningLocal = data.user.shareListening;
+      if (typeof data.user.shareProfile === 'boolean') {
+        this.shareProfileLocal = data.user.shareProfile;
+      }
       this.allowJoinRequestsLocal = data.user.allowJoinRequests;
       this.saveCachedSession(identityKey, data.token, data.user);
       return true;
@@ -1564,6 +1591,107 @@ class SocialStore {
       }
     }
     this.pushPresenceImmediate();
+  }
+
+  async setShareProfile(val: boolean) {
+    this.shareProfileLocal = val;
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(SHARE_PROFILE_LOCAL_KEY, val ? '1' : '0');
+    }
+    if (this.profile) {
+      this.profile = { ...this.profile, shareProfile: val };
+    }
+    if (this.endpointUrl && this.token) {
+      try {
+        await this.authedFetch('/v1/me/privacy', {
+          method: 'PATCH',
+          body: JSON.stringify({ shareProfile: val }),
+        });
+      } catch {
+        // local toggle retained; showcase sync carries state too
+      }
+    }
+  }
+
+  async syncShowcaseNow(force = false): Promise<boolean> {
+    if (!this.endpointUrl) return false;
+    if (!this.token) {
+      if (!force) return false;
+      const connected = await this.ensureConnected();
+      if (!connected || !this.token) return false;
+    }
+    if (this.showcaseSyncPromise) return this.showcaseSyncPromise;
+    if (!force && Date.now() - this.lastShowcaseSyncedAt < 15_000) {
+      return true;
+    }
+
+    this.showcaseSyncPromise = (async () => {
+      try {
+        const pinnedArtists = artistStore.pinnedArtists.slice(0, 24).map((a) => ({
+          browseId: a.browse_id,
+          name: a.name,
+          thumb: a.thumb || '',
+          subscribers: a.subscribers || '',
+        }));
+        const playlists = playlistStore.userPlaylists.slice(0, 15).map((p) => ({
+          id: p.id,
+          name: p.name,
+          browseId: p.browse_id || undefined,
+          coverThumb: p.cover_thumb || p.songs[0]?.thumb || '',
+          songCount: p.songs.length,
+          tracks: p.songs.slice(0, 40),
+        }));
+        const savedAlbums = playlistStore.savedAlbums.slice(0, 24).map((a) => ({
+          browseId: a.browse_id || a.id,
+          title: a.name,
+          artist: a.artist || 'Unknown Artist',
+          year: a.year || '',
+          thumb: a.cover_thumb || a.songs[0]?.thumb || '',
+          trackCount: a.songs.length,
+        }));
+
+        const resp = await this.authedFetch('/v1/me/showcase', {
+          method: 'PUT',
+          body: JSON.stringify({
+            pinnedArtists,
+            playlists,
+            savedAlbums,
+            shareProfile: this.shareProfileLocal,
+          }),
+        });
+        if (!resp.ok) return false;
+        this.lastShowcaseSyncedAt = Date.now();
+        return true;
+      } catch (e) {
+        console.warn('[SocialStore] syncShowcaseNow error:', e);
+        return false;
+      } finally {
+        this.showcaseSyncPromise = null;
+      }
+    })();
+
+    return this.showcaseSyncPromise;
+  }
+
+  async fetchFriendProfile(sub: string): Promise<FriendProfileData> {
+    if (!this.endpointUrl) {
+      await this.resolveEndpoint();
+    }
+    if (!this.endpointUrl) {
+      throw new Error('Social server unavailable');
+    }
+    if (!this.token) {
+      const ok = await this.ensureConnected();
+      if (!ok || !this.token) {
+        throw new Error('Not signed into Vibes Social');
+      }
+    }
+    const resp = await this.authedFetch(`/v1/friends/${encodeURIComponent(sub)}/profile`);
+    const payload = (await resp.json().catch(() => ({}))) as FriendProfileData & { error?: string };
+    if (!resp.ok) {
+      throw new Error(payload?.error || 'Could not load friend profile');
+    }
+    return payload;
   }
 
   private historySyncPromise: Promise<boolean> | null = null;

@@ -4,6 +4,7 @@ import { tasteProfile } from './tasteProfile.svelte';
 import { likedStore } from '../likedStore.svelte';
 import { savedStore } from '../savedStore.svelte';
 import { detectLocalRegionCode } from './location';
+import { expandViaRadioGraph, fetchFromQueryWithContinuation } from './infiniteHelpers';
 
 interface ScoredDiscovery {
   song: Song;
@@ -13,6 +14,9 @@ interface ScoredDiscovery {
 export class DiscoveryService {
   private discoveryQueries: string[] = [];
   private queryIndex = 0;
+  private queryContinuations = new Map<string, string | null>();
+  private exhaustedQueries = new Set<string>();
+  private visitedRadioSeeds = new Set<string>();
 
   private sanitizeThumb(url?: string): string {
     if (!url) return '';
@@ -250,9 +254,10 @@ export class DiscoveryService {
       }
     }
 
-    // Phase 2: Advance to next discovery query
+    // Phase 2: Advance to next discovery query (resuming continuations rather than looping page 1)
     let attempts = 0;
-    while (newSongs.length < 15 && attempts < 3) {
+    const maxAttempts = Math.max(4, this.discoveryQueries.length || 6);
+    while (newSongs.length < 15 && attempts < maxAttempts) {
       attempts++;
       if (this.discoveryQueries.length === 0) {
         this.discoveryQueries = [
@@ -268,18 +273,26 @@ export class DiscoveryService {
       const query = this.discoveryQueries[this.queryIndex % this.discoveryQueries.length];
       this.queryIndex++;
 
-      try {
-        const page: SearchPage = await invoke<SearchPage>('search_music', { query });
-        if (page && page.songs) {
-          nextToken = page.continuation_token ?? null;
-          for (const s of page.songs) {
-            if (!playedIds.has(s.id) && !existingSongIds.has(s.id)) {
-              existingSongIds.add(s.id);
-              newSongs.push({ ...s, thumb: this.sanitizeThumb(s.thumb) });
-            }
-          }
-        }
-      } catch (_) {}
+      const batch = await fetchFromQueryWithContinuation(
+        query,
+        this.queryContinuations,
+        this.exhaustedQueries,
+        existingSongIds,
+        (s) => !playedIds.has(s.id)
+      );
+      newSongs.push(...batch);
+    }
+
+    // Phase 3: Endless discovery walk keeping strict novelty blocklist
+    if (newSongs.length < 10) {
+      const radioBatch = await expandViaRadioGraph(
+        Array.from(existingSongIds),
+        this.visitedRadioSeeds,
+        existingSongIds,
+        15 - newSongs.length,
+        (s) => !playedIds.has(s.id)
+      );
+      newSongs.push(...radioBatch);
     }
 
     return { songs: newSongs, continuationToken: nextToken };

@@ -4,6 +4,7 @@ import { tasteProfile } from './tasteProfile.svelte';
 import { likedStore } from '../likedStore.svelte';
 import { savedStore } from '../savedStore.svelte';
 import { getCircadianInfo } from './circadian';
+import { expandViaRadioGraph, fetchFromQueryWithContinuation } from './infiniteHelpers';
 
 interface ScoredCandidate {
   song: Song;
@@ -19,6 +20,9 @@ export class RecommendedService {
   private recentTopIds = new Set<string>();
   private infiniteSeedQueue: InfiniteSeed[] = [];
   private seedQueueIndex = 0;
+  private queryContinuations = new Map<string, string | null>();
+  private exhaustedQueries = new Set<string>();
+  private visitedRadioSeeds = new Set<string>();
 
   private sanitizeThumb(url?: string): string {
     if (!url) return '';
@@ -409,28 +413,46 @@ export class RecommendedService {
 
     // Phase 3: Pop next seed from queue and query fresh tracks
     let attempts = 0;
-    while (newSongs.length < 15 && this.seedQueueIndex < this.infiniteSeedQueue.length && attempts < 3) {
+    while (newSongs.length < 15 && this.seedQueueIndex < this.infiniteSeedQueue.length && attempts < 4) {
       attempts++;
       const seed = this.infiniteSeedQueue[this.seedQueueIndex++];
 
-      try {
-        let page: SearchPage | null = null;
-        if (seed.type === 'song') {
-          page = await invoke<SearchPage>('get_similar_songs', { videoId: seed.id });
-        } else {
-          page = await invoke<SearchPage>('search_music', { query: seed.query });
-        }
-
-        if (page && page.songs) {
-          nextToken = page.continuation_token ?? null;
-          for (const raw of page.songs) {
-            if (!existingSongIds.has(raw.id)) {
-              existingSongIds.add(raw.id);
-              newSongs.push({ ...raw, thumb: this.sanitizeThumb(raw.thumb) });
+      if (seed.type === 'song') {
+        if (!this.visitedRadioSeeds.has(seed.id)) {
+          this.visitedRadioSeeds.add(seed.id);
+          try {
+            const page = await invoke<SearchPage>('get_similar_songs', { videoId: seed.id });
+            if (page?.songs) {
+              if (page.continuation_token) nextToken = page.continuation_token;
+              for (const raw of page.songs) {
+                if (!existingSongIds.has(raw.id)) {
+                  existingSongIds.add(raw.id);
+                  newSongs.push({ ...raw, thumb: this.sanitizeThumb(raw.thumb) });
+                }
+              }
             }
-          }
+          } catch (_) {}
         }
-      } catch (_) {}
+      } else {
+        const batch = await fetchFromQueryWithContinuation(
+          seed.query,
+          this.queryContinuations,
+          this.exhaustedQueries,
+          existingSongIds
+        );
+        newSongs.push(...batch);
+      }
+    }
+
+    // Phase 4: Endless co-listening random walk across discovered tracks
+    if (newSongs.length < 10) {
+      const radioBatch = await expandViaRadioGraph(
+        Array.from(existingSongIds),
+        this.visitedRadioSeeds,
+        existingSongIds,
+        15 - newSongs.length
+      );
+      newSongs.push(...radioBatch);
     }
 
     return {

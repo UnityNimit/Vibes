@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { Song, SearchPage } from '../types';
 import type { TrendingMood, RegionCode } from './types';
 import { resolveEffectiveCountryCode } from './location';
+import { expandViaRadioGraph, fetchFromQueryWithContinuation, sanitizeThumbUrl } from './infiniteHelpers';
 
 interface CacheEntry {
   songs: Song[];
@@ -84,6 +85,9 @@ const MOOD_QUERY_STREAMS: Record<string, string[]> = {
 class TrendingService {
   private cache = new Map<string, CacheEntry>();
   private moodQueryIndices = new Map<string, number>();
+  private queryContinuations = new Map<string, string | null>();
+  private exhaustedQueries = new Set<string>();
+  private visitedRadioSeeds = new Set<string>();
 
   private getCacheKey(mood: TrendingMood, region: RegionCode): string {
     return `${mood}:${region}`;
@@ -203,29 +207,38 @@ class TrendingService {
       }
     }
 
-    // Phase 2: Advance to next curated chart stream query for this mood
+    // Phase 2: Advance to next curated chart stream query (preserving continuations)
     const stream = MOOD_QUERY_STREAMS[mood] || MOOD_QUERY_STREAMS.all;
+    const countryCode = resolveEffectiveCountryCode(region);
     let idx = this.moodQueryIndices.get(mood) || 0;
     let attempts = 0;
+    const maxAttempts = Math.max(4, stream.length);
 
-    while (newSongs.length < 15 && attempts < 3) {
+    while (newSongs.length < 15 && attempts < maxAttempts) {
       attempts++;
-      const query = stream[idx % stream.length];
+      const baseQ = stream[idx % stream.length];
       idx++;
       this.moodQueryIndices.set(mood, idx);
+      const query = countryCode && idx <= stream.length ? `${baseQ} ${countryCode}` : baseQ;
 
-      try {
-        const page: SearchPage = await invoke<SearchPage>('search_music', { query });
-        if (page && page.songs) {
-          nextToken = page.continuation_token ?? null;
-          for (const s of page.songs) {
-            if (!existingSongIds.has(s.id)) {
-              existingSongIds.add(s.id);
-              newSongs.push({ ...s, thumb: this.sanitizeThumb(s.thumb) });
-            }
-          }
-        }
-      } catch (_) {}
+      const batch = await fetchFromQueryWithContinuation(
+        query,
+        this.queryContinuations,
+        this.exhaustedQueries,
+        existingSongIds
+      );
+      newSongs.push(...batch);
+    }
+
+    // Phase 3: True-infinite radio graph walk if static chart streams finish
+    if (newSongs.length < 10) {
+      const radioBatch = await expandViaRadioGraph(
+        Array.from(existingSongIds),
+        this.visitedRadioSeeds,
+        existingSongIds,
+        15 - newSongs.length
+      );
+      newSongs.push(...radioBatch);
     }
 
     return { songs: newSongs, continuationToken: nextToken };
@@ -234,6 +247,9 @@ class TrendingService {
   clearCache() {
     this.cache.clear();
     this.moodQueryIndices.clear();
+    this.queryContinuations.clear();
+    this.exhaustedQueries.clear();
+    this.visitedRadioSeeds.clear();
   }
 }
 

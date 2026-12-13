@@ -3,6 +3,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { isMobile } from '../platform';
   import { player } from '../player.svelte';
+  import { settings } from '../settings.svelte';
   import { playlistStore } from '../playlistStore.svelte';
   import { likedStore } from '../likedStore.svelte';
   import { savedStore } from '../savedStore.svelte';
@@ -22,6 +23,7 @@
   import NextIcon from './NextIcon.svelte';
   import BackIcon from './BackIcon.svelte';
   import WaveProgressBar from './WaveProgressBar.svelte';
+  import AmbientVideoBackdrop from './AmbientVideoBackdrop.svelte';
   import type { SearchPage, Song } from '../types';
 
   interface Props {
@@ -42,6 +44,16 @@
   let showMobilePlaylistMenu = $state(false);
   let isCreatingPlaylist = $state(false);
   let newPlaylistInput = $state('');
+  let isMobileMorphSettled = $state(false);
+
+  let mobileVideoEnabled = $derived(
+    settings.experimentalUi &&
+      isVisible &&
+      isMobileMorphSettled &&
+      mobileDrawer === null &&
+      !showMobilePlaylistMenu
+  );
+  let desktopVideoEnabled = $derived(settings.experimentalUi && isVisible);
 
   // Morph & chrome element refs registered cleanly with mobilePlayerMorph
   let sheetSurfaceEl = $state<HTMLDivElement | null>(null);
@@ -606,7 +618,11 @@
       showMobilePlaylistMenu = false;
       isCreatingPlaylist = false;
     });
+    mobilePlayerMorph.setOnSettledOpenChange((settledOpen) => {
+      isMobileMorphSettled = settledOpen;
+    });
     return () => {
+      mobilePlayerMorph.setOnSettledOpenChange(null);
       mobilePlayerMorph.setOnDragStart(null);
       clearPrewarmTimer();
       cancelDrawerRaf('similar');
@@ -623,6 +639,13 @@
         bottomChromeEl: null,
       });
     };
+  });
+
+  $effect(() => {
+    const songId = player.currentSong?.id;
+    if (settings.experimentalUi && isVisible && songId) {
+      void player.ensureVideoHighlightLoaded();
+    }
   });
 
   // Always dismiss transient drawers & sheets cleanly whenever Now Playing collapses to Bottom Player;
@@ -1323,6 +1346,13 @@
         class="absolute inset-0 bg-black z-0 pointer-events-none overflow-hidden will-change-[opacity,border-radius]"
       ></div>
 
+      <!-- Full-Bleed Softly Dimmed Video Cameo (Mobile Experimental UI) -->
+      <AmbientVideoBackdrop
+        enabled={mobileVideoEnabled}
+        highlight={player.videoHighlight}
+        isPlaying={player.isPlaying}
+      />
+
       <!-- Top Action Row: Top-Left Down Chevron, Top-Center Context, Top-Right Similar Songs Arrow -->
       <div bind:this={topChromeEl} class="h-12 w-full flex items-center justify-between flex-shrink-0 relative z-20 will-change-[transform,opacity]">
         <!-- Top Left: Down Chevron / Close Arrow in w-12 column matching TopBar Logo -->
@@ -1368,6 +1398,7 @@
         >
         <div
           bind:this={heroArtTransformEl}
+          data-squircle-morph="true"
           role="button"
           tabindex="0"
           onclick={handleArtClick}
@@ -1472,18 +1503,25 @@
             {/if}
           </div>
 
-          <!-- Artist Name -->
-          <div class="relative w-full overflow-hidden mt-1">
+          <!-- Clickable Artist Name -->
+          <div
+            role="button"
+            tabindex="0"
+            onclick={() => player.currentSong && navigationStore.openArtistByName(player.currentSong.artist, player.currentSong.artist_id)}
+            onkeydown={(e) => { if (e.key === 'Enter' && player.currentSong) navigationStore.openArtistByName(player.currentSong.artist, player.currentSong.artist_id); }}
+            class="relative w-full overflow-hidden mt-1 cursor-pointer group"
+            title="Open artist"
+          >
             {#if isArtistOverflowing}
               <div
                 class="flex items-center gap-8 whitespace-nowrap marquee-track"
                 style="animation-duration: {marqueeArtistDuration}s; animation-play-state: {isVisible && (mobileDrawer === null || drawerAnimating.similar || drawerAnimating.collection) ? 'running' : 'paused'};"
               >
-                <p class="text-sm font-medium text-neutral-400 leading-tight">{cleanArtist}</p>
-                <p class="text-sm font-medium text-neutral-400 leading-tight">{cleanArtist}</p>
+                <p class="text-sm font-medium text-neutral-400 group-hover:text-white transition-colors leading-tight">{cleanArtist}</p>
+                <p class="text-sm font-medium text-neutral-400 group-hover:text-white transition-colors leading-tight">{cleanArtist}</p>
               </div>
             {:else}
-              <p class="text-sm font-medium text-neutral-400 truncate w-full leading-tight">
+              <p class="text-sm font-medium text-neutral-400 group-hover:text-white transition-colors truncate w-full leading-tight">
                 {cleanArtist}
               </p>
             {/if}
@@ -1701,6 +1739,13 @@
   <!-- Desktop Windows Layout -->
   <div class="flex-1 h-full overflow-hidden px-4 sm:px-6 md:px-8 pt-2 pb-[88px] flex flex-col justify-between items-center select-none w-full font-sans bg-black relative">
   {#if player.currentSong}
+    <!-- Full-Bleed Softly Dimmed Video Cameo (Desktop Experimental UI) -->
+    <AmbientVideoBackdrop
+      enabled={desktopVideoEnabled}
+      highlight={player.videoHighlight}
+      isPlaying={player.isPlaying}
+    />
+
     <!-- Top Bar Action Row: Now Playing Context Indicator on Left, Similar Songs Arrow on Right -->
     <div class="w-full flex items-center justify-between px-2 pt-1 flex-shrink-0 z-30">
       <!-- Now Playing Context Indicator -->
@@ -1744,7 +1789,7 @@
     </div>
 
     <!-- Main Content Area: Slides Art to Left, Reveals Similar Songs or Collection on Right -->
-    <div class="flex-1 w-full flex items-center justify-center overflow-hidden py-1 sm:py-2 min-h-0 gap-6 md:gap-10 lg:gap-16">
+    <div class="flex-1 w-full flex items-center justify-center overflow-hidden py-1 sm:py-2 min-h-0 gap-6 md:gap-10 lg:gap-16 relative z-20">
       <!-- Left Column: Album Art + Lyrics + Info (Smoothly glides left on toggle) -->
       <div
         class="flex flex-col items-center justify-center transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] gap-3 sm:gap-4 md:gap-5 min-h-0 {showDesktopPanel ? 'max-w-[48%] -translate-x-2' : 'w-full max-w-lg translate-x-0'}"
@@ -1849,20 +1894,25 @@
             </div>
 
             <div
+              role="button"
+              tabindex="0"
               bind:this={artistContainerEl}
-              class="relative w-full overflow-hidden mt-0.5"
+              onclick={() => player.currentSong && navigationStore.openArtistByName(player.currentSong.artist, player.currentSong.artist_id)}
+              onkeydown={(e) => { if (e.key === 'Enter' && player.currentSong) navigationStore.openArtistByName(player.currentSong.artist, player.currentSong.artist_id); }}
+              class="relative w-full overflow-hidden mt-0.5 cursor-pointer group"
               style={isArtistOverflowing ? "-webkit-mask-image: linear-gradient(90deg, black 0%, black 85%, transparent 100%); mask-image: linear-gradient(90deg, black 0%, black 85%, transparent 100%);" : ""}
+              title={`Open artist: ${cleanArtist}`}
             >
               {#if isArtistOverflowing}
                 <div
                   class="flex items-center gap-8 whitespace-nowrap marquee-track"
                   style="animation-duration: {marqueeArtistDuration}s;"
                 >
-                  <p class="text-xs sm:text-sm text-neutral-400 font-normal">{cleanArtist}</p>
-                  <p class="text-xs sm:text-sm text-neutral-400 font-normal">{cleanArtist}</p>
+                  <p class="text-xs sm:text-sm text-neutral-400 group-hover:text-white group-hover:underline font-normal">{cleanArtist}</p>
+                  <p class="text-xs sm:text-sm text-neutral-400 group-hover:text-white group-hover:underline font-normal">{cleanArtist}</p>
                 </div>
               {:else}
-                <p class="text-xs sm:text-sm text-neutral-400 font-normal truncate block leading-tight" title={cleanArtist}>
+                <p class="text-xs sm:text-sm text-neutral-400 group-hover:text-white group-hover:underline font-normal truncate block leading-tight" title={cleanArtist}>
                   {cleanArtist}
                 </p>
               {/if}

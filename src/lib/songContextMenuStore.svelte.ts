@@ -72,6 +72,21 @@ class SongContextMenuStore {
     player.play(this.song);
     this.close();
   }
+
+  openArtist() {
+    const s = this.song;
+    if (!s) return;
+    this.close();
+    void navigationStore.openArtistByName(s.artist, s.artist_id);
+  }
+
+  openAlbum() {
+    const s = this.song;
+    if (!s) return;
+    this.close();
+    const albumQuery = s.album && s.album.toLowerCase() !== s.artist.toLowerCase() ? s.album : s.title;
+    void navigationStore.openAlbumByName(albumQuery, s.artist, s.album_id);
+  }
 }
 
 export const songContextMenuStore = new SongContextMenuStore();

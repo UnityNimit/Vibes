@@ -1,7 +1,11 @@
 import type {
   DailyUsageDevices,
+  FriendListeningStats,
   FriendWithPresence,
   HistoryItemSnapshot,
+  ShowcaseAlbum,
+  ShowcaseArtist,
+  ShowcasePlaylist,
   SongSnapshot,
 } from './types';
 
@@ -10,6 +14,10 @@ export const MAX_OUTGOING_REQUESTS = 50;
 export const MAX_HISTORY_ITEMS = 250;
 export const MAX_PLAY_COUNTS = 400;
 export const MAX_USAGE_DAYS = 1825;
+export const MAX_SHOWCASE_ARTISTS = 24;
+export const MAX_SHOWCASE_ALBUMS = 24;
+export const MAX_SHOWCASE_PLAYLISTS = 15;
+export const MAX_SHOWCASE_TRACKS_PER_PLAYLIST = 40;
 export const FRIEND_CODE_REGEX = /^[A-Z2-9]{6}$/;
 export const DATE_KEY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 export const DEVICE_ID_REGEX = /^[A-Za-z0-9_-]{3,48}$/;
@@ -88,7 +96,7 @@ export function sanitizeSongSnapshot(raw: unknown): SongSnapshot | null {
   const id = clampText(obj.id, 64);
   const title = clampText(obj.title, 160);
   if (!id || !title) return null;
-  return {
+  const out: SongSnapshot = {
     id,
     title,
     artist: clampText(obj.artist, 120) || 'Unknown Artist',
@@ -96,6 +104,11 @@ export function sanitizeSongSnapshot(raw: unknown): SongSnapshot | null {
     duration: clampText(obj.duration, 20),
     thumb: sanitizeThumbUrl(obj.thumb),
   };
+  const artistId = clampText(obj.artist_id, 64);
+  if (artistId) out.artist_id = artistId;
+  const albumId = clampText(obj.album_id, 64);
+  if (albumId) out.album_id = albumId;
+  return out;
 }
 
 export function sanitizeJamCode(raw: unknown): string | null {
@@ -299,5 +312,170 @@ export function reconcileDownloadTotals(
     githubTotal,
     pendingHits,
     total: githubTotal + pendingHits,
+  };
+}
+
+export function sanitizeShowcaseArtists(raw: unknown): ShowcaseArtist[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: ShowcaseArtist[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const browseId = clampText(obj.browseId ?? obj.browse_id, 64);
+    const name = clampText(obj.name, 120);
+    if (!browseId || !name || seen.has(browseId)) continue;
+    seen.add(browseId);
+    out.push({
+      browseId,
+      name,
+      thumb: sanitizeThumbUrl(obj.thumb),
+      subscribers: clampText(obj.subscribers, 48),
+    });
+    if (out.length >= MAX_SHOWCASE_ARTISTS) break;
+  }
+  return out;
+}
+
+export function sanitizeShowcaseAlbums(raw: unknown): ShowcaseAlbum[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: ShowcaseAlbum[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const browseId = clampText(obj.browseId ?? obj.browse_id, 64);
+    const title = clampText(obj.title ?? obj.name, 140);
+    if (!browseId || !title || seen.has(browseId)) continue;
+    seen.add(browseId);
+    const rawCount = typeof obj.trackCount === 'number' && Number.isFinite(obj.trackCount)
+      ? Math.max(0, Math.floor(obj.trackCount))
+      : Array.isArray(obj.tracks)
+        ? obj.tracks.length
+        : 0;
+    out.push({
+      browseId,
+      title,
+      artist: clampText(obj.artist, 120) || 'Unknown Artist',
+      year: clampText(obj.year, 16),
+      thumb: sanitizeThumbUrl(obj.thumb ?? obj.cover_thumb),
+      trackCount: rawCount,
+    });
+    if (out.length >= MAX_SHOWCASE_ALBUMS) break;
+  }
+  return out;
+}
+
+export function sanitizeShowcasePlaylists(raw: unknown): ShowcasePlaylist[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: ShowcasePlaylist[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const id = clampText(obj.id, 64);
+    const name = clampText(obj.name, 120);
+    if (!id || !name || seen.has(id)) continue;
+    seen.add(id);
+
+    const tracksRaw = Array.isArray(obj.tracks) ? obj.tracks : [];
+    const tracks: SongSnapshot[] = [];
+    for (const tr of tracksRaw) {
+      const clean = sanitizeSongSnapshot(tr);
+      if (clean) tracks.push(clean);
+      if (tracks.length >= MAX_SHOWCASE_TRACKS_PER_PLAYLIST) break;
+    }
+
+    const coverThumb =
+      sanitizeThumbUrl(obj.coverThumb ?? obj.cover_thumb) ||
+      tracks.find((t) => Boolean(t.thumb))?.thumb ||
+      '';
+    const rawCount = typeof obj.songCount === 'number' && Number.isFinite(obj.songCount)
+      ? Math.max(tracks.length, Math.floor(obj.songCount))
+      : tracks.length;
+    const browseId = clampText(obj.browseId ?? obj.browse_id, 64);
+    out.push({
+      id,
+      name,
+      ...(browseId ? { browseId } : {}),
+      coverThumb,
+      songCount: rawCount,
+      tracks,
+    });
+    if (out.length >= MAX_SHOWCASE_PLAYLISTS) break;
+  }
+  return out;
+}
+
+export function buildFriendProfileDerivedData(
+  history: HistoryItemSnapshot[],
+  playCounts: Record<string, number>,
+  usageDevices: DailyUsageDevices,
+  nowMs = Date.now()
+): {
+  stats: FriendListeningStats;
+  topSongs: Array<{ song: SongSnapshot; playCount: number }>;
+  recentlyPlayed: HistoryItemSnapshot[];
+} {
+  const byId = new Map<string, { song: SongSnapshot; playCount: number; playedAt: number }>();
+  for (const item of history) {
+    const count = Math.max(item.playCount || 1, playCounts[item.song.id] || 1);
+    const existing = byId.get(item.song.id);
+    if (!existing || count > existing.playCount) {
+      byId.set(item.song.id, { song: item.song, playCount: count, playedAt: item.playedAt });
+    }
+  }
+
+  const topSongs = Array.from(byId.values())
+    .sort((a, b) => b.playCount - a.playCount || b.playedAt - a.playedAt)
+    .slice(0, 12)
+    .map(({ song, playCount }) => ({ song, playCount }));
+
+  const artistAgg = new Map<string, { name: string; plays: number; thumb?: string }>();
+  let totalPlays = 0;
+  for (const entry of byId.values()) {
+    totalPlays += entry.playCount;
+    const rawArtist = (entry.song.artist || 'Unknown Artist').split(',')[0].trim() || 'Unknown Artist';
+    const key = rawArtist.toLowerCase();
+    const prev = artistAgg.get(key);
+    if (prev) {
+      prev.plays += entry.playCount;
+      if (!prev.thumb && entry.song.thumb) prev.thumb = entry.song.thumb;
+    } else {
+      artistAgg.set(key, { name: rawArtist, plays: entry.playCount, thumb: entry.song.thumb || undefined });
+    }
+  }
+
+  const weekCutoff = new Date(nowMs - 6 * 86_400_000).toISOString().slice(0, 10);
+  let totalSecondsAllTime = 0;
+  let totalSecondsWeek = 0;
+  for (const [dateKey, devMap] of Object.entries(usageDevices)) {
+    let daySum = 0;
+    for (const secs of Object.values(devMap)) {
+      if (typeof secs === 'number' && Number.isFinite(secs) && secs > 0) {
+        daySum += Math.min(86400, Math.floor(secs));
+      }
+    }
+    daySum = Math.min(86400, daySum);
+    totalSecondsAllTime += daySum;
+    if (dateKey >= weekCutoff) {
+      totalSecondsWeek += daySum;
+    }
+  }
+
+  const topArtists = Array.from(artistAgg.values())
+    .sort((a, b) => b.plays - a.plays)
+    .slice(0, 8);
+
+  return {
+    stats: {
+      totalSecondsAllTime,
+      totalSecondsWeek,
+      uniqueArtists: artistAgg.size,
+      totalPlays,
+      topArtists,
+    },
+    topSongs,
+    recentlyPlayed: history.slice(0, 20),
   };
 }

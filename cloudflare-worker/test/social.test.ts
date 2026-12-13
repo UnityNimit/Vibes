@@ -7,6 +7,7 @@ import {
 } from '../src/crypto.ts';
 import {
   buildDesktopTokenExchangeParams,
+  buildFriendProfileDerivedData,
   emptyPublicPresence,
   isQuotaOrTransientDoError,
   mergeHistoryLists,
@@ -15,6 +16,9 @@ import {
   normalizeFriendCode,
   reconcileDownloadTotals,
   sanitizeJamCode,
+  sanitizeShowcaseAlbums,
+  sanitizeShowcaseArtists,
+  sanitizeShowcasePlaylists,
   sanitizeSongSnapshot,
 } from '../src/validation.ts';
 
@@ -179,4 +183,59 @@ test('download counter reconciliation preserves history across release updates a
   // Extra direct GitHub downloads (e.g. +5 -> 106) reconcile pendingHits to 0 and raise total cleanly
   r = reconcileDownloadTotals(101, 1, 106);
   assert.deepEqual(r, { githubTotal: 106, pendingHits: 0, total: 106 });
+});
+
+test('friend profile showcase sanitizers deduplicate, clamp, and compute derived listening stats', () => {
+  const artists = sanitizeShowcaseArtists([
+    { browse_id: 'UC_1', name: 'Daft Punk', thumb: 'https://img.example/dp.jpg', subscribers: '10M' },
+    { browse_id: 'UC_1', name: 'Daft Punk Duplicate', thumb: 'https://img.example/dp2.jpg' },
+    { browseId: 'UC_2', name: '  The Weeknd  ', thumb: 'javascript:bad()' },
+  ]);
+  assert.equal(artists.length, 2);
+  assert.equal(artists[0].browseId, 'UC_1');
+  assert.equal(artists[1].thumb, '');
+  assert.equal(artists[1].name, 'The Weeknd');
+
+  const albums = sanitizeShowcaseAlbums([
+    { browse_id: 'MPRE_A', title: 'Discovery', artist: 'Daft Punk', year: '2001', thumb: 'https://img.example/alb.jpg', tracks: [{}, {}] },
+    { browse_id: 'MPRE_A', title: 'Dup', artist: 'X' },
+  ]);
+  assert.equal(albums.length, 1);
+  assert.equal(albums[0].trackCount, 2);
+
+  const playlists = sanitizeShowcasePlaylists([
+    {
+      id: 'pl_1',
+      name: 'Night Drive',
+      tracks: [
+        { id: 'v1', title: 'One More Time', artist: 'Daft Punk', artist_id: 'UC_1', thumb: 'https://img.example/s1.jpg' },
+        { id: '', title: 'Invalid' },
+      ],
+    },
+  ]);
+  assert.equal(playlists.length, 1);
+  assert.equal(playlists[0].tracks.length, 1);
+  assert.equal(playlists[0].tracks[0].artist_id, 'UC_1');
+  assert.equal(playlists[0].coverThumb, 'https://img.example/s1.jpg');
+
+  const nowMs = Date.UTC(2026, 11, 13, 12, 0, 0);
+  const derived = buildFriendProfileDerivedData(
+    [
+      { song: { id: 'v1', title: 'One More Time', artist: 'Daft Punk, Romanthony', thumb: 'https://img.example/s1.jpg' }, playedAt: 2000, playCount: 3 },
+      { song: { id: 'v2', title: 'Starboy', artist: 'The Weeknd', thumb: 'https://img.example/s2.jpg' }, playedAt: 4000, playCount: 8 },
+    ],
+    { v1: 5, v2: 8 },
+    {
+      '2026-12-13': { dev_a: 1200, dev_b: 600 },
+      '2026-11-01': { dev_a: 3600 },
+    },
+    nowMs
+  );
+  assert.equal(derived.topSongs[0].song.id, 'v2');
+  assert.equal(derived.topSongs[0].playCount, 8);
+  assert.equal(derived.topSongs[1].playCount, 5);
+  assert.equal(derived.stats.totalPlays, 13);
+  assert.equal(derived.stats.totalSecondsWeek, 1800);
+  assert.equal(derived.stats.totalSecondsAllTime, 5400);
+  assert.equal(derived.stats.topArtists[0].name, 'The Weeknd');
 });

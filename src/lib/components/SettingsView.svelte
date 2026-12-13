@@ -229,6 +229,33 @@
       />
     </div>
 
+    <!-- Setting Row: Share Music Profile Showcase with Friends -->
+    <div class="py-2.5 min-h-10 flex items-center justify-between gap-6 w-full">
+      <div class="flex flex-col gap-0.5 min-w-0">
+        <span class="text-sm font-medium text-white">Share Music Profile</span>
+        <span class="text-xs text-neutral-500">Let friends browse top songs, playlists & albums</span>
+      </div>
+
+      <SquishSwitch
+        checked={socialStore.shareProfileLocal}
+        onChange={(val) => {
+          void socialStore.setShareProfile(val);
+          navigationStore.showToastNotification(
+            val ? 'Friend profile visible' : 'Friend profile private',
+            1300,
+            val ? 'accent' : 'neutral'
+          );
+        }}
+        ariaLabel="Toggle sharing creator-style music profile with friends"
+        width={50}
+        height={26}
+        radius={13}
+        speed={55}
+        stretch={40}
+        hoverScale={1.04}
+      />
+    </div>
+
     <!-- Setting Row: Accent Theme -->
     <div class="py-2.5 min-h-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4 w-full">
       <span class="text-sm font-medium text-white">Accent Theme</span>
@@ -326,7 +353,7 @@
     <div class="py-2.5 min-h-10 flex items-center justify-between gap-6 w-full">
       <div class="flex flex-col gap-0.5 min-w-0">
         <span class="text-sm font-medium text-white">Experimental UI</span>
-        <span class="text-xs text-neutral-500">Bottom bar & unified library on mobile</span>
+        <span class="text-xs text-neutral-500">Dynamic video backdrop, Spotify library & mobile bar</span>
       </div>
 
       <SquishSwitch

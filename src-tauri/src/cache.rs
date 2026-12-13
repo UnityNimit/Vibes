@@ -534,6 +534,7 @@ pub async fn backfill_missing_thumbs() -> bool {
             album: item.album,
             duration: item.duration,
             thumb: item.thumb,
+            ..Default::default()
         };
         if download_song_thumb(&song).await.is_some() {
             updated_any = true;
@@ -622,6 +623,7 @@ mod tests {
             album: "Vida".to_string(),
             duration: "3:48".to_string(),
             thumb: "".to_string(),
+            ..Default::default()
         };
 
         // Test download

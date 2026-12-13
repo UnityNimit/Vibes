@@ -3,6 +3,7 @@ import type { Song, SearchPage } from '../types';
 import { tasteProfile } from './tasteProfile.svelte';
 import { likedStore } from '../likedStore.svelte';
 import { savedStore } from '../savedStore.svelte';
+import { expandViaRadioGraph, fetchFromQueryWithContinuation } from './infiniteHelpers';
 
 interface ScoredOldie {
   song: Song;
@@ -13,6 +14,9 @@ export class NostalgiaService {
   private allPersonalCandidates: Song[] = [];
   private classicsQueries: string[] = [];
   private classicsQueryIndex = 0;
+  private queryContinuations = new Map<string, string | null>();
+  private exhaustedQueries = new Set<string>();
+  private visitedRadioSeeds = new Set<string>();
 
   private sanitizeThumb(url?: string): string {
     if (!url) return '';
@@ -216,9 +220,10 @@ export class NostalgiaService {
       }
     }
 
-    // Phase 3: Query favorite artists classics and nostalgic decade hits
+    // Phase 3: Query favorite artists classics and nostalgic decade hits (with continuations)
     let attempts = 0;
-    while (newSongs.length < 15 && attempts < 3) {
+    const maxAttempts = Math.max(4, this.classicsQueries.length || 4);
+    while (newSongs.length < 15 && attempts < maxAttempts) {
       attempts++;
       if (this.classicsQueries.length === 0) {
         this.classicsQueries = [
@@ -232,18 +237,24 @@ export class NostalgiaService {
       const query = this.classicsQueries[this.classicsQueryIndex % this.classicsQueries.length];
       this.classicsQueryIndex++;
 
-      try {
-        const page: SearchPage = await invoke<SearchPage>('search_music', { query });
-        if (page && page.songs) {
-          nextToken = page.continuation_token ?? null;
-          for (const s of page.songs) {
-            if (!existingSongIds.has(s.id)) {
-              existingSongIds.add(s.id);
-              newSongs.push({ ...s, thumb: this.sanitizeThumb(s.thumb) });
-            }
-          }
-        }
-      } catch (_) {}
+      const batch = await fetchFromQueryWithContinuation(
+        query,
+        this.queryContinuations,
+        this.exhaustedQueries,
+        existingSongIds
+      );
+      newSongs.push(...batch);
+    }
+
+    // Phase 4: Endless nostalgia graph walk from personal/classic tracks
+    if (newSongs.length < 10) {
+      const radioBatch = await expandViaRadioGraph(
+        Array.from(existingSongIds),
+        this.visitedRadioSeeds,
+        existingSongIds,
+        15 - newSongs.length
+      );
+      newSongs.push(...radioBatch);
     }
 
     return { songs: newSongs, continuationToken: nextToken };

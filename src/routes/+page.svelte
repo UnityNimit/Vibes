@@ -11,6 +11,10 @@
   import HistoryView from '$lib/components/HistoryView.svelte';
   import PlaylistsView from '$lib/components/PlaylistsView.svelte';
   import JamView from '$lib/components/JamView.svelte';
+  import ArtistView from '$lib/components/ArtistView.svelte';
+  import AlbumView from '$lib/components/AlbumView.svelte';
+  import CuratedPlaylistView from '$lib/components/CuratedPlaylistView.svelte';
+  import FriendView from '$lib/components/FriendView.svelte';
   import BottomPlayer from '$lib/components/BottomPlayer.svelte';
   import BottomNavBar from '$lib/components/BottomNavBar.svelte';
   import SongContextMenuModal from '$lib/components/SongContextMenuModal.svelte';
@@ -26,12 +30,16 @@
   type Tab = 'search' | 'liked' | 'saved' | 'playlists' | 'jam' | 'settings' | 'history' | 'now_playing';
 
   let currentTab = $derived(navigationStore.currentTab as Tab);
+  let activeDetail = $derived(navigationStore.activeDetail);
+  let isFullBleedDetail = $derived(
+    activeDetail?.kind === 'artist' || activeDetail?.kind === 'friend'
+  );
   let isMobileView = $state(isMobile());
   let useBottomNav = $derived(isMobileView && settings.experimentalUi);
   let expScrollPb = $derived(
     useBottomNav
       ? player.currentSong
-        ? 'calc(9.5rem + env(safe-area-inset-bottom, 0px))'
+        ? 'calc(9.85rem + env(safe-area-inset-bottom, 0px))'
         : 'calc(5rem + env(safe-area-inset-bottom, 0px))'
       : ''
   );
@@ -53,7 +61,14 @@
     if (isMobileView) {
       document.documentElement.classList.add('is-mobile');
     }
+    const onCloseMobilePlayer = () => {
+      if (isMobileView && navigationStore.currentTab === 'now_playing') {
+        navigationStore.toggleNowPlaying();
+      }
+    };
+    window.addEventListener('vibes:close-mobile-player', onCloseMobilePlayer);
     return () => {
+      window.removeEventListener('vibes:close-mobile-player', onCloseMobilePlayer);
       mobilePlayerMorph.resetClosed();
     };
   });
@@ -117,7 +132,7 @@
   }
 
   function goHome() {
-    searchStore.clear();
+    searchStore.closeMobileSearch();
     navigationStore.goHome();
   }
 
@@ -176,11 +191,11 @@
 >
   <div
     bind:this={appShellEl}
-    class="w-full h-full flex flex-col overflow-hidden bg-black {isMobileView ? 'will-change-[transform,opacity] origin-top' : ''}"
-    style="{isMobileView ? 'padding-top: env(safe-area-inset-top, 0px);' : ''} {expScrollPb ? `--exp-scroll-pb: ${expScrollPb};` : ''}"
+    class="w-full h-full flex flex-col overflow-hidden bg-black relative {isMobileView ? 'will-change-[transform,opacity] origin-top' : ''}"
+    style="{isMobileView && !isFullBleedDetail ? 'padding-top: env(safe-area-inset-top, 0px);' : ''} {expScrollPb ? `--exp-scroll-pb: ${expScrollPb};` : ''}"
   >
-  <!-- Custom Monochromatic Window Titlebar (No bottom border, pure black) -->
-  <TopBar {currentTab} onGoHome={goHome} />
+  <!-- Custom Monochromatic Window Titlebar (Transparent overlay when Artist/Profile hero owns top bar) -->
+  <TopBar {currentTab} onGoHome={goHome} transparentOverlay={isFullBleedDetail} />
 
   <!-- Body: Sidebar + Main Content (No partition border lines) -->
   <div class="flex-1 flex overflow-hidden bg-black relative">
@@ -190,6 +205,7 @@
         {currentTab}
         onSelectTab={handleSelectTab}
         paused={isMobileView && currentTab === 'now_playing'}
+        topSpacer={isFullBleedDetail && !isMobileView}
       />
     {/if}
 
@@ -232,12 +248,57 @@
         </div>
       {/if}
       {#if !isMobileView && mountedTabs.has('now_playing')}
-        <div class="flex-1 h-full flex flex-col overflow-hidden {currentTab === 'now_playing' ? '' : 'hidden'}">
-          <NowPlayingView onClose={toggleNowPlaying} isVisible={currentTab === 'now_playing'} />
+        <div class="flex-1 h-full flex flex-col overflow-hidden {currentTab === 'now_playing' && !navigationStore.activeDetail ? '' : 'hidden'}">
+          <NowPlayingView onClose={toggleNowPlaying} isVisible={currentTab === 'now_playing' && !navigationStore.activeDetail} />
+        </div>
+      {/if}
+
+      <!-- Active Album / Curated Playlist Detail Layer inside main -->
+      {#if activeDetail && !isFullBleedDetail}
+        {@const detail = activeDetail}
+        <div class="absolute inset-0 z-20 bg-black flex flex-col overflow-hidden">
+          {#key `${detail.kind}:${detail.browseId}`}
+            {#if detail.kind === 'album'}
+              <AlbumView
+                browseId={detail.browseId}
+                initialTitle={detail.title}
+                initialArtist={detail.artist}
+                initialThumb={detail.thumb}
+                fallbackPlaylist={detail.fallbackPlaylist}
+              />
+            {:else if detail.kind === 'playlist'}
+              <CuratedPlaylistView
+                browseId={detail.browseId}
+                initialTitle={detail.title}
+                initialThumb={detail.thumb}
+              />
+            {/if}
+          {/key}
         </div>
       {/if}
     </main>
   </div>
+
+  <!-- Full-Bleed Top-Bar Artist & Profile Detail Layer (extends behind status/top bar) -->
+  {#if activeDetail && isFullBleedDetail}
+    {@const detail = activeDetail}
+    <div class="absolute top-0 bottom-0 right-0 {isMobileView ? 'left-0' : 'left-16'} z-30 bg-black flex flex-col overflow-hidden">
+      {#key `${detail.kind}:${detail.browseId}`}
+        {#if detail.kind === 'artist'}
+          <ArtistView
+            browseId={detail.browseId}
+            initialName={detail.name}
+            initialThumb={detail.thumb}
+          />
+        {:else if detail.kind === 'friend'}
+          <FriendView
+            sub={detail.browseId}
+            initialFriend={detail.initialFriend}
+          />
+        {/if}
+      {/key}
+    </div>
+  {/if}
   </div>
 
   <!-- Bottom Floating Player (Stretching from left edge to right edge, floating on top) -->

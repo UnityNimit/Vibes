@@ -18,6 +18,55 @@ export interface SongSnapshot {
   album?: string;
   duration?: string;
   thumb?: string;
+  artist_id?: string | null;
+  album_id?: string | null;
+}
+
+export interface ShowcaseArtist {
+  browseId: string;
+  name: string;
+  thumb: string;
+  subscribers?: string;
+}
+
+export interface ShowcaseAlbum {
+  browseId: string;
+  title: string;
+  artist: string;
+  year?: string;
+  thumb: string;
+  trackCount: number;
+}
+
+export interface ShowcasePlaylist {
+  id: string;
+  name: string;
+  browseId?: string;
+  coverThumb: string;
+  songCount: number;
+  tracks: SongSnapshot[];
+}
+
+export interface FriendListeningStats {
+  totalSecondsAllTime: number;
+  totalSecondsWeek: number;
+  uniqueArtists: number;
+  totalPlays: number;
+  topArtists: Array<{ name: string; plays: number; thumb?: string }>;
+}
+
+export interface FriendProfileResponse {
+  friend: UserProfile;
+  presence: FriendWithPresence['presence'];
+  shareProfile: boolean;
+  isGhost: boolean;
+  stats: FriendListeningStats;
+  topSongs: Array<{ song: SongSnapshot; playCount: number }>;
+  recentlyPlayed: HistoryItemSnapshot[];
+  pinnedArtists: ShowcaseArtist[];
+  playlists: ShowcasePlaylist[];
+  savedAlbums: ShowcaseAlbum[];
+  updatedAt: number;
 }
 
 export interface HistoryItemSnapshot {
@@ -53,6 +102,7 @@ export interface UserProfile {
   isGuest: boolean;
   shareListening: boolean;
   allowJoinRequests: boolean;
+  shareProfile?: boolean;
 }
 
 export interface SessionClaims {

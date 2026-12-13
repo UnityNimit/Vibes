@@ -56,7 +56,7 @@
 <nav
   bind:this={navEl}
   aria-label="Primary"
-  class="fixed bottom-0 left-0 right-0 z-[42] bg-[#060608]/95 backdrop-blur-2xl border-t border-white/[0.06] select-none font-sans will-change-[transform,opacity]"
+  class="fixed bottom-0 left-0 right-0 z-[42] bg-[#07070b]/78 backdrop-blur-2xl backdrop-saturate-150 border-t border-white/[0.08] select-none font-sans will-change-[transform,opacity]"
   style="height: calc(3.5rem + env(safe-area-inset-bottom, 0px)); padding-bottom: env(safe-area-inset-bottom, 0px);"
 >
   <div class="grid grid-cols-4 h-14 max-w-lg mx-auto px-2">

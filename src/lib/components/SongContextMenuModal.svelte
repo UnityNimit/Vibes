@@ -128,8 +128,8 @@
           </div>
         </div>
 
-        <!-- Action Row: Add to Queue & Play Next -->
-        <div class="grid grid-cols-2 gap-2.5">
+        <!-- Action Row: Add to Queue, Play Next, Artist, Album -->
+        <div class="grid grid-cols-2 gap-2">
           <button
             type="button"
             onclick={() => songContextMenuStore.addToQueue()}
@@ -149,6 +149,26 @@
               <path d="M4 6h10M4 12h10M4 18h6m8-6 4 4-4 4m4-4h-8"/>
             </svg>
             <span>Play Next</span>
+          </button>
+          <button
+            type="button"
+            onclick={() => songContextMenuStore.openArtist()}
+            class="flex items-center justify-center gap-2 px-3 py-2 rounded-2xl bg-white/[0.05] hover:bg-white/[0.09] active:scale-95 text-xs font-medium text-neutral-200 transition-all cursor-pointer"
+          >
+            <svg class="w-3.5 h-3.5 text-neutral-300 stroke-current fill-none" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>
+            </svg>
+            <span>Go to Artist</span>
+          </button>
+          <button
+            type="button"
+            onclick={() => songContextMenuStore.openAlbum()}
+            class="flex items-center justify-center gap-2 px-3 py-2 rounded-2xl bg-white/[0.05] hover:bg-white/[0.09] active:scale-95 text-xs font-medium text-neutral-200 transition-all cursor-pointer"
+          >
+            <svg class="w-3.5 h-3.5 text-neutral-300 stroke-current fill-none" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/>
+            </svg>
+            <span>Go to Album</span>
           </button>
         </div>
 
@@ -197,7 +217,7 @@
 
         <!-- Playlists List -->
         <div class="flex-1 overflow-y-auto flex flex-col gap-1 max-h-60 no-scrollbar pt-1">
-          {#if playlistStore.playlists.length === 0}
+          {#if playlistStore.userPlaylists.length === 0}
             <div class="flex flex-col items-center justify-center py-8 text-neutral-500 gap-1.5">
               <p class="text-xs font-mono tracking-wider">NO PLAYLISTS YET</p>
               <button
@@ -209,7 +229,7 @@
               </button>
             </div>
           {:else}
-            {#each playlistStore.playlists as pl}
+            {#each playlistStore.userPlaylists as pl}
               {@const inPl = playlistStore.isSongInPlaylist(pl.id, song.id)}
               <button
                 type="button"
@@ -307,6 +327,26 @@
             </svg>
             <span>Play Next</span>
           </button>
+          <button
+            type="button"
+            onclick={() => songContextMenuStore.openArtist()}
+            class="flex items-center gap-2.5 w-full px-2.5 py-1.5 rounded-xl hover:bg-white/[0.08] active:bg-white/[0.12] text-xs font-medium text-neutral-300 hover:text-white transition-colors cursor-pointer group"
+          >
+            <svg class="w-3.5 h-3.5 text-neutral-400 group-hover:text-white stroke-current fill-none transition-colors" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>
+            </svg>
+            <span>Go to Artist</span>
+          </button>
+          <button
+            type="button"
+            onclick={() => songContextMenuStore.openAlbum()}
+            class="flex items-center gap-2.5 w-full px-2.5 py-1.5 rounded-xl hover:bg-white/[0.08] active:bg-white/[0.12] text-xs font-medium text-neutral-300 hover:text-white transition-colors cursor-pointer group"
+          >
+            <svg class="w-3.5 h-3.5 text-neutral-400 group-hover:text-white stroke-current fill-none transition-colors" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/>
+            </svg>
+            <span>Go to Album</span>
+          </button>
         </div>
 
         <div class="border-t border-white/[0.08] my-0.5"></div>
@@ -356,12 +396,12 @@
 
         <!-- Playlists List -->
         <div class="flex-1 overflow-y-auto flex flex-col gap-0.5 max-h-52 no-scrollbar">
-          {#if playlistStore.playlists.length === 0}
+          {#if playlistStore.userPlaylists.length === 0}
             <div class="py-5 text-center text-[11px] font-mono text-neutral-500">
               NO PLAYLISTS YET
             </div>
           {:else}
-            {#each playlistStore.playlists as pl}
+            {#each playlistStore.userPlaylists as pl}
               {@const inPl = playlistStore.isSongInPlaylist(pl.id, song.id)}
               <button
                 type="button"
