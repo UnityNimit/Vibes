@@ -308,8 +308,8 @@ async fn download_audio_to_disk(video_id: &str, audio_path: &std::path::Path, te
     let mut writer = std::io::BufWriter::with_capacity(256 * 1024, file);
 
     if total_size >= 50_000 {
-        // High-speed chunked range download (1024 KB chunks halve HTTP round-trips while bypassing YouTube throttling)
-        let chunk_size: usize = 1024 * 1024;
+        // Chunked range download (256 KB chunks finish well inside HTTP timeouts even on throttled mobile CDNs)
+        let chunk_size: usize = 256 * 1024;
         let mut offset: usize = 0;
 
         while offset < total_size {
@@ -324,6 +324,7 @@ async fn download_audio_to_disk(video_id: &str, audio_path: &std::path::Path, te
                     .header("Origin", "https://www.youtube.com")
                     .header("Referer", "https://www.youtube.com/")
                     .header("User-Agent", user_agent)
+                    .timeout(Duration::from_secs(20))
                     .send()
                     .await;
 

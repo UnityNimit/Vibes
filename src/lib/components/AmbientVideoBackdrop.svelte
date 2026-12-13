@@ -5,6 +5,7 @@
 
   interface Props {
     enabled: boolean;
+    preload?: boolean;
     highlight: SongVideoHighlight | null;
     songId?: string | null;
     fallbackThumb?: string | null;
@@ -15,6 +16,7 @@
 
   let {
     enabled,
+    preload = enabled,
     highlight,
     songId = null,
     fallbackThumb = null,
@@ -23,10 +25,11 @@
     roundedClass = ''
   }: Props = $props();
 
-  const INITIAL_DELAY_MS = 650;
-  const DEFAULT_CAMEO_MS = 14000;
-  const REST_GAP_MS = 14000;
-  const FADE_OUT_SETTLE_MS = 1000;
+  const INITIAL_DELAY_MS = 450;
+  const DEFAULT_CAMEO_MS = 15000;
+  const REST_GAP_MS = 12000;
+  const FADE_OUT_SETTLE_MS = 950;
+  const VIDEO_READY_TIMEOUT_MS = 8500;
 
   let videoEl = $state<HTMLVideoElement | null>(null);
   let isFrameReady = $state(false);
@@ -37,6 +40,7 @@
   let phaseTimer: ReturnType<typeof setTimeout> | null = null;
   let pauseTimer: ReturnType<typeof setTimeout> | null = null;
   let prepSeekTimer: ReturnType<typeof setTimeout> | null = null;
+  let readyWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
   let lastTrackKey = '';
   let lastStreamKey = '';
   let lastSeekCycle = -1;
@@ -54,6 +58,10 @@
     if (prepSeekTimer) {
       clearTimeout(prepSeekTimer);
       prepSeekTimer = null;
+    }
+    if (readyWatchdogTimer) {
+      clearTimeout(readyWatchdogTimer);
+      readyWatchdogTimer = null;
     }
   }
 
@@ -75,7 +83,7 @@
     return Math.max(0, Math.min(h.start_secs + offset, maxAllowed));
   }
 
-  // Strictly seeks at most ONCE per cycleIndex so keyframe rounding (2-5s GOPs) never loops
+  // Strictly seeks at most ONCE per cycleIndex so keyframe rounding never triggers a seek loop
   function seekOnceForCycle(pass: number) {
     const el = videoEl;
     if (!el || !highlight || lastSeekCycle === pass) return;
@@ -113,6 +121,14 @@
       seekOnceForCycle(cycleIndex);
       if (isPlaying) {
         void videoEl.play().catch(() => {});
+      }
+      if (!isFrameReady) {
+        readyWatchdogTimer = setTimeout(() => {
+          readyWatchdogTimer = null;
+          if (!isFrameReady && cameoActive && highlight?.stream_url) {
+            hasError = true;
+          }
+        }, VIDEO_READY_TIMEOUT_MS);
       }
     }
 
@@ -193,9 +209,11 @@
         isFrameReady = false;
         hasError = false;
         lastSeekCycle = -1;
-        if (cameoActive && enabled && nextStream && videoEl && isPlaying && isTabVisible) {
+        if (nextStream && videoEl && (preload || enabled)) {
           seekOnceForCycle(cycleIndex);
-          void videoEl.play().catch(() => {});
+          if (cameoActive && enabled && isPlaying && isTabVisible) {
+            void videoEl.play().catch(() => {});
+          }
         }
       });
     }
@@ -237,7 +255,7 @@
   function handleLoadedMetadata() {
     safeMute(videoEl);
     seekOnceForCycle(cycleIndex);
-    if (cameoActive && isPlaying && videoEl) {
+    if (cameoActive && enabled && isPlaying && videoEl) {
       void videoEl.play().catch(() => {});
     }
   }
@@ -247,8 +265,12 @@
     if (!videoEl) return;
     if (videoEl.readyState >= 2) {
       isFrameReady = true;
+      if (readyWatchdogTimer) {
+        clearTimeout(readyWatchdogTimer);
+        readyWatchdogTimer = null;
+      }
     }
-    if (cameoActive && isPlaying && videoEl.paused) {
+    if (cameoActive && enabled && isPlaying && videoEl.paused) {
       void videoEl.play().catch(() => {});
     }
   }
@@ -256,12 +278,20 @@
   function handleSeekedOrPlaying() {
     safeMute(videoEl);
     isFrameReady = true;
+    if (readyWatchdogTimer) {
+      clearTimeout(readyWatchdogTimer);
+      readyWatchdogTimer = null;
+    }
   }
 
   function handleTimeUpdate() {
     if (!videoEl) return;
     if (!isFrameReady && videoEl.readyState >= 2) {
       isFrameReady = true;
+      if (readyWatchdogTimer) {
+        clearTimeout(readyWatchdogTimer);
+        readyWatchdogTimer = null;
+      }
     }
     if (!cameoActive || !highlight) return;
     if (videoEl.currentTime >= highlight.end_secs - 0.15) {
@@ -272,22 +302,35 @@
   function handleError() {
     hasError = true;
     isFrameReady = false;
+    if (readyWatchdogTimer) {
+      clearTimeout(readyWatchdogTimer);
+      readyWatchdogTimer = null;
+    }
   }
 
   let hasLiveVideo = $derived(Boolean(highlight?.stream_url && !hasError));
   let showVideoLayer = $derived(Boolean(enabled && hasLiveVideo && cameoActive && isFrameReady));
-  // Every song shows a living full-bleed cameo: real music video when decoded, or Living Album Cinema whenever no MV is active yet
-  let showCinemaFallback = $derived(Boolean(enabled && cameoActive && fallbackThumb && !showVideoLayer));
+  // Only activate animated artwork fallback when song truly lacks playable video (never flash blurry cover while real MV is loading/seeking)
+  let showCinemaFallback = $derived(
+    Boolean(
+      enabled &&
+        cameoActive &&
+        fallbackThumb &&
+        !showVideoLayer &&
+        !isLoadingHighlight &&
+        (!hasLiveVideo || hasError)
+    )
+  );
   let showAmbientContainer = $derived(Boolean(enabled && cameoActive && (showVideoLayer || showCinemaFallback)));
 </script>
 
-{#if enabled && (hasLiveVideo || fallbackThumb)}
+{#if (preload || enabled) && (hasLiveVideo || fallbackThumb)}
   <div
     aria-hidden="true"
     class="ambient-backdrop-root absolute inset-0 z-[1] pointer-events-none overflow-hidden {roundedClass} transition-opacity ease-in-out {showAmbientContainer ? 'opacity-100 duration-1000' : 'opacity-0 duration-700'}"
   >
-    <!-- Tier 2 (100% Song Coverage): Living Atmospheric Artwork Cinema whenever real MV is unavailable/buffering/offline -->
-    {#if fallbackThumb}
+    <!-- Fallback Visual Motion Layer ONLY for tracks with no YouTube video / offline -->
+    {#if fallbackThumb && (!hasLiveVideo || hasError)}
       <div
         class="absolute inset-0 transition-opacity duration-700 {showCinemaFallback ? 'opacity-100' : 'opacity-0'}"
       >
@@ -300,17 +343,17 @@
             alt=""
             highQuality
             eager
-            class="w-full h-full object-cover scale-[1.24] blur-2xl brightness-[0.82] contrast-[1.08] saturate-[1.38] opacity-90"
+            class="w-full h-full object-cover scale-[1.18] blur-md brightness-[0.76] contrast-[1.12] saturate-[1.45] opacity-90"
           />
         </div>
         <div
           class="absolute -inset-1/4 vibes-orb-motion {showCinemaFallback && isPlaying ? '' : 'vibes-motion-paused'}"
-          style="background: radial-gradient(circle at 30% 30%, var(--accent-glow) 0%, transparent 48%), radial-gradient(circle at 72% 68%, rgba(255,255,255,0.12) 0%, transparent 46%);"
+          style="background: radial-gradient(circle at 28% 28%, var(--accent-glow) 0%, transparent 46%), radial-gradient(circle at 74% 72%, rgba(255,255,255,0.18) 0%, transparent 46%);"
         ></div>
       </div>
     {/if}
 
-    <!-- Tier 1 (Music Video Highlight): Crisp hardware-composited video without blur() to preserve Android MediaCodec frame output -->
+    <!-- Crisp HD Music Video Highlight Backdrop (Zero blur filter for sharp clarity & smooth Android MediaCodec compositing) -->
     {#if hasLiveVideo && highlight}
       {#key highlight.song_id}
         <video
@@ -320,7 +363,7 @@
           playsinline
           disablePictureInPicture
           disableRemotePlayback
-          preload={enabled ? 'auto' : 'metadata'}
+          preload={preload || enabled ? 'auto' : 'metadata'}
           onloadedmetadata={handleLoadedMetadata}
           onloadeddata={handleLoadedDataOrCanPlay}
           oncanplay={handleLoadedDataOrCanPlay}
@@ -328,7 +371,7 @@
           onplaying={handleSeekedOrPlaying}
           ontimeupdate={handleTimeUpdate}
           onerror={handleError}
-          class="absolute inset-0 w-full h-full object-cover scale-[1.06] brightness-[0.76] contrast-[1.06] saturate-[1.22] transition-opacity duration-700 {showVideoLayer ? 'opacity-95' : 'opacity-0'}"
+          class="ambient-video-el absolute inset-0 w-full h-full object-cover scale-[1.03] brightness-[0.72] contrast-[1.08] saturate-[1.18] transition-opacity duration-700 {showVideoLayer ? 'opacity-95' : 'opacity-0'}"
         ></video>
       {/key}
     {/if}
@@ -339,14 +382,14 @@
       style="background: radial-gradient(circle at 50% 42%, var(--accent-muted) 0%, transparent 68%);"
     ></div>
 
-    <!-- Calibrated OLED Scrims: protect top header & bottom controls while keeping the atmospheric backdrop richly visible around art -->
+    <!-- Calibrated OLED Scrims: keep top/bottom controls legible while preserving clear mid-canvas video -->
     <div
       class="absolute inset-0"
-      style="background: linear-gradient(to bottom, rgba(0,0,0,0.72) 0%, rgba(0,0,0,0.16) 24%, rgba(0,0,0,0.14) 58%, rgba(0,0,0,0.88) 100%);"
+      style="background: linear-gradient(to bottom, rgba(0,0,0,0.72) 0%, rgba(0,0,0,0.14) 24%, rgba(0,0,0,0.12) 58%, rgba(0,0,0,0.86) 100%);"
     ></div>
     <div
       class="absolute inset-0"
-      style="background: radial-gradient(ellipse 92% 84% at 50% 42%, transparent 38%, rgba(0,0,0,0.42) 82%, rgba(0,0,0,0.84) 100%);"
+      style="background: radial-gradient(ellipse 92% 84% at 50% 42%, transparent 40%, rgba(0,0,0,0.40) 82%, rgba(0,0,0,0.82) 100%);"
     ></div>
   </div>
 {/if}
@@ -357,37 +400,41 @@
     transform: translateZ(0);
   }
 
+  .ambient-video-el {
+    transform: scale(1.03) translateZ(0);
+  }
+
   @keyframes vibes-cinema-drift {
     0% {
-      transform: translate3d(-2%, -1.5%, 0) scale(1.04) rotate(0deg);
+      transform: translate3d(-5%, -3%, 0) scale(1.06) rotate(-1deg);
     }
     50% {
-      transform: translate3d(2%, 1.5%, 0) scale(1.12) rotate(1.2deg);
+      transform: translate3d(5%, 3%, 0) scale(1.22) rotate(1.5deg);
     }
     100% {
-      transform: translate3d(-2%, -1.5%, 0) scale(1.04) rotate(0deg);
+      transform: translate3d(-5%, -3%, 0) scale(1.06) rotate(-1deg);
     }
   }
 
   @keyframes vibes-orb-orbit {
     0% {
-      transform: translate3d(-3%, 2%, 0) scale(1);
+      transform: translate3d(-7%, 5%, 0) scale(1);
     }
     50% {
-      transform: translate3d(3%, -2.5%, 0) scale(1.08);
+      transform: translate3d(7%, -6%, 0) scale(1.16);
     }
     100% {
-      transform: translate3d(-3%, 2%, 0) scale(1);
+      transform: translate3d(-7%, 5%, 0) scale(1);
     }
   }
 
   .vibes-cinema-motion {
-    animation: vibes-cinema-drift 18s ease-in-out infinite;
+    animation: vibes-cinema-drift 10s ease-in-out infinite;
     will-change: transform;
   }
 
   .vibes-orb-motion {
-    animation: vibes-orb-orbit 14s ease-in-out infinite;
+    animation: vibes-orb-orbit 8s ease-in-out infinite;
     will-change: transform;
   }
 

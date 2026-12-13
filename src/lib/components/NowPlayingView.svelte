@@ -1367,6 +1367,7 @@
       <!-- Full-Bleed Softly Dimmed Video Cameo (Mobile Experimental UI) -->
       <AmbientVideoBackdrop
         enabled={mobileVideoEnabled}
+        preload={settings.experimentalUi && isVisible}
         highlight={player.videoHighlight}
         songId={player.currentSong.id}
         fallbackThumb={player.currentSong.thumb}

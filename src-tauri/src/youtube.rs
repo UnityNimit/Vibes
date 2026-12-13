@@ -742,7 +742,7 @@ const STREAM_CLIENT_PROFILES: &[InnerTubeClientProfile] = &[
         os_version: "26.5.23O471",
         user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
         origin: Some("https://www.youtube.com"),
-        use_cookies: true,
+        use_cookies: false,
     },
     InnerTubeClientProfile {
         client_name: "ANDROID_VR",
@@ -950,7 +950,16 @@ fn extract_video_mp4_from_player(data: &Value) -> Option<ResolvedVideoStream> {
         if w < 240 || h < 180 {
             continue;
         }
-        // Ideal ambient backdrop balance: crisp 480p / 360p H.264 (avc1) video-only MP4
+        // Mobile prioritizes ultra-fast seeking 360p H.264 MP4; desktop prefers 480p H.264 MP4
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let height_score: i64 = match h {
+            340..=419 => 1020,
+            420..=540 => 960,
+            240..=339 => 720,
+            541..=760 => 620,
+            _ => 300,
+        };
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let height_score: i64 = match h {
             420..=540 => 1000,
             340..=419 => 950,
@@ -973,7 +982,7 @@ fn extract_video_mp4_from_player(data: &Value) -> Option<ResolvedVideoStream> {
     let (_, stream_url, width, height) = video_candidates.into_iter().next()?;
     let is_square = width == height || (width as i32 - height as i32).abs() <= 4;
     let is_static_art_track =
-        mv_type == "MUSIC_VIDEO_TYPE_ATV" || (author.ends_with("- Topic") && is_square);
+        mv_type == "MUSIC_VIDEO_TYPE_ATV" || author.ends_with("- Topic") || is_square;
 
     Some(ResolvedVideoStream {
         stream_url,
@@ -984,21 +993,58 @@ fn extract_video_mp4_from_player(data: &Value) -> Option<ResolvedVideoStream> {
     })
 }
 
+async fn stream_supports_open_range(client: &reqwest::Client, url: &str) -> bool {
+    let Ok(resp) = client
+        .get(url)
+        .header("Range", "bytes=0-1023")
+        .timeout(Duration::from_secs(4))
+        .send()
+        .await
+    else {
+        return false;
+    };
+    if !resp.status().is_success() && resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        return false;
+    }
+    let Ok(open_resp) = client
+        .get(url)
+        .header("Range", "bytes=0-")
+        .timeout(Duration::from_secs(4))
+        .send()
+        .await
+    else {
+        return false;
+    };
+    open_resp.status().is_success() || open_resp.status() == reqwest::StatusCode::PARTIAL_CONTENT
+}
+
 async fn resolve_direct_video_stream(
     client: &reqwest::Client,
     video_id: &str,
     visitor_id: &str,
     cookies_str: &str,
 ) -> Option<ResolvedVideoStream> {
-    // Prefer ANDROID_VR and VISIONOS first since both return direct video/mp4 adaptiveFormats
-    let ordered_indices = [1usize, 0, 2];
-    for idx in ordered_indices {
+    // VISIONOS 1.02 serves unthrottled adaptive MP4s that accept direct HTML5 <video> open-ended Range requests without PoToken (ANDROID_VR/IOS 403 on bytes=0-)
+    if let Some(visionos) = STREAM_CLIENT_PROFILES.first() {
+        if let Ok(data) =
+            fetch_player_json_for_profile(client, visionos, video_id, visitor_id, cookies_str).await
+        {
+            if let Some(stream) = extract_video_mp4_from_player(&data) {
+                return Some(stream);
+            }
+        }
+    }
+
+    // Fallback profiles only accepted if their stream genuinely allows open-ended Range requests
+    for idx in [1usize, 2] {
         if let Some(profile) = STREAM_CLIENT_PROFILES.get(idx) {
             if let Ok(data) =
                 fetch_player_json_for_profile(client, profile, video_id, visitor_id, cookies_str).await
             {
                 if let Some(stream) = extract_video_mp4_from_player(&data) {
-                    return Some(stream);
+                    if stream_supports_open_range(client, &stream.stream_url).await {
+                        return Some(stream);
+                    }
                 }
             }
         }
@@ -1063,16 +1109,21 @@ async fn find_music_video_counterpart(
         .map(|w| w.to_string())
         .collect();
 
-    let search_queries: [(&str, Option<&str>, String); 2] = [
+    let search_queries: [(&str, Option<&str>, String); 3] = [
         (
             "filtered",
             Some(YTMUSIC_FILTER_VIDEOS),
             format!("{} {}", base_title, base_artist).trim().to_string(),
         ),
         (
-            "broad",
+            "broad_official",
             None,
             format!("{} {} official video", base_title, base_artist).trim().to_string(),
+        ),
+        (
+            "broad_any",
+            None,
+            format!("{} {} live visualizer", base_title, base_artist).trim().to_string(),
         ),
     ];
 
