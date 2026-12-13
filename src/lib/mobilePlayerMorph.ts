@@ -203,6 +203,14 @@ class MobilePlayerMorphController {
     return this.isDragging || this.p > 0.04 || this.targetP === 1;
   }
 
+  isSettledOpen(): boolean {
+    return this.settledState === 'open' && !this.isDragging;
+  }
+
+  isDraggingNow(): boolean {
+    return this.isDragging;
+  }
+
   private captureGeometry(): HeroGeometry {
     const vh = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 800;
     const dragSpan = Math.max(240, vh - 68);

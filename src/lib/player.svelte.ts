@@ -870,7 +870,7 @@ class PlayerState {
         if (this.currentSong?.id === targetSong.id && settings.experimentalUi) {
           void this.ensureVideoHighlightLoaded(targetSong);
         }
-      }, 650);
+      }, 150);
     }
 
     try {

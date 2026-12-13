@@ -642,8 +642,26 @@
   });
 
   $effect(() => {
+    if (!isMobileView) return;
+    if (!isVisible) {
+      isMobileMorphSettled = false;
+      return;
+    }
+    if (mobilePlayerMorph.isSettledOpen()) {
+      isMobileMorphSettled = true;
+      return;
+    }
+    const safety = setTimeout(() => {
+      if (isVisible && !mobilePlayerMorph.isDraggingNow() && mobilePlayerMorph.getProgress() >= 0.94) {
+        isMobileMorphSettled = true;
+      }
+    }, 480);
+    return () => clearTimeout(safety);
+  });
+
+  $effect(() => {
     const songId = player.currentSong?.id;
-    if (settings.experimentalUi && isVisible && songId) {
+    if (settings.experimentalUi && (isVisible || isMobileMorphSettled) && songId) {
       void player.ensureVideoHighlightLoaded();
     }
   });
@@ -1350,6 +1368,9 @@
       <AmbientVideoBackdrop
         enabled={mobileVideoEnabled}
         highlight={player.videoHighlight}
+        songId={player.currentSong.id}
+        fallbackThumb={player.currentSong.thumb}
+        isLoadingHighlight={player.isLoadingVideoHighlight}
         isPlaying={player.isPlaying}
       />
 
@@ -1743,6 +1764,9 @@
     <AmbientVideoBackdrop
       enabled={desktopVideoEnabled}
       highlight={player.videoHighlight}
+      songId={player.currentSong.id}
+      fallbackThumb={player.currentSong.thumb}
+      isLoadingHighlight={player.isLoadingVideoHighlight}
       isPlaying={player.isPlaying}
     />
 

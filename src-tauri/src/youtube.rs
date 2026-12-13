@@ -1036,7 +1036,7 @@ async fn find_music_video_counterpart(
         }
     }
 
-    // 2. Filtered YTM Video search fallback ("title artist official music video")
+    // 2. Filtered YTM Video search fallback ("title artist") then broader query if empty
     let base_title = title
         .split('(')
         .next()
@@ -1054,10 +1054,7 @@ async fn find_music_video_counterpart(
         return None;
     }
 
-    const YTMUSIC_FILTER_VIDEOS: &str = "EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D";
-    let query = format!("{} {} official music video", base_title, base_artist);
-    let j = run_ytm_search(&query, Some(YTMUSIC_FILTER_VIDEOS)).await.ok()?;
-
+    const YTMUSIC_FILTER_VIDEOS: &str = "EgWKAQIQAWoMEAMQBBAJEAoQBRAR";
     let orig_lower = title.to_lowercase();
     let title_tokens: Vec<String> = base_title
         .to_lowercase()
@@ -1066,40 +1063,77 @@ async fn find_music_video_counterpart(
         .map(|w| w.to_string())
         .collect();
 
-    for section in extract_ytm_search_sections(&j) {
-        let Some(items) = section.pointer("/musicShelfRenderer/contents").and_then(|v| v.as_array()) else {
+    let search_queries: [(&str, Option<&str>, String); 2] = [
+        (
+            "filtered",
+            Some(YTMUSIC_FILTER_VIDEOS),
+            format!("{} {}", base_title, base_artist).trim().to_string(),
+        ),
+        (
+            "broad",
+            None,
+            format!("{} {} official video", base_title, base_artist).trim().to_string(),
+        ),
+    ];
+
+    for (_stage, filter, query) in search_queries {
+        let Ok(j) = run_ytm_search(&query, filter).await else {
             continue;
         };
-        for item in items.iter().take(6) {
-            let Some(r) = item.get("musicResponsiveListItemRenderer") else {
+        let mut best_cand: Option<(i32, String)> = None;
+        for section in extract_ytm_search_sections(&j) {
+            let Some(items) = section.pointer("/musicShelfRenderer/contents").and_then(|v| v.as_array()) else {
                 continue;
             };
-            let Some(cand_id) = r
-                .pointer("/playlistItemData/videoId")
-                .or_else(|| r.pointer("/flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text/runs/0/navigationEndpoint/watchEndpoint/videoId"))
-                .and_then(|v| v.as_str())
-            else {
-                continue;
-            };
-            if cand_id.is_empty() || cand_id == song_id {
-                continue;
+            for item in items.iter().take(8) {
+                let Some(r) = item.get("musicResponsiveListItemRenderer") else {
+                    continue;
+                };
+                let Some(cand_id) = r
+                    .pointer("/playlistItemData/videoId")
+                    .or_else(|| r.pointer("/flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text/runs/0/navigationEndpoint/watchEndpoint/videoId"))
+                    .and_then(|v| v.as_str())
+                else {
+                    continue;
+                };
+                if cand_id.is_empty() || cand_id == song_id {
+                    continue;
+                }
+                let cand_title = join_runs_text(r.pointer("/flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text")).to_lowercase();
+                let cand_sub = join_runs_text(r.pointer("/flexColumns/1/musicResponsiveListItemFlexColumnRenderer/text")).to_lowercase();
+                if cand_title.is_empty() {
+                    continue;
+                }
+                let blocked_terms = ["karaoke", "reaction", "cover", "1 hour", "slowed", "nightcore"];
+                if blocked_terms.iter().any(|t| cand_title.contains(t) && !orig_lower.contains(t)) {
+                    continue;
+                }
+                if cand_sub.contains("- topic") {
+                    continue;
+                }
+                if !title_tokens.is_empty() && !title_tokens.iter().any(|tok| cand_title.contains(tok)) {
+                    continue;
+                }
+                let mut score = 0i32;
+                if cand_title.contains("official") || cand_title.contains("music video") {
+                    score += 40;
+                }
+                if cand_title.contains("visualizer") || cand_title.contains("live") {
+                    score += 15;
+                }
+                if !base_artist.is_empty() && cand_sub.contains(&base_artist.to_lowercase()) {
+                    score += 25;
+                }
+                if cand_title.contains("lyric") && !orig_lower.contains("lyric") {
+                    score -= 30;
+                }
+                if best_cand.as_ref().map_or(true, |(best_score, _)| score > *best_score) {
+                    best_cand = Some((score, cand_id.to_string()));
+                }
             }
-            let cand_title = join_runs_text(r.pointer("/flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text")).to_lowercase();
-            let cand_sub = join_runs_text(r.pointer("/flexColumns/1/musicResponsiveListItemFlexColumnRenderer/text")).to_lowercase();
-            if cand_title.is_empty() {
-                continue;
-            }
-            let blocked_terms = ["karaoke", "reaction", "cover", "1 hour", "slowed", "nightcore", "lyric video", "lyrics"];
-            if blocked_terms.iter().any(|t| cand_title.contains(t) && !orig_lower.contains(t)) {
-                continue;
-            }
-            if cand_sub.contains("- topic") {
-                continue;
-            }
-            if !title_tokens.is_empty() && !title_tokens.iter().any(|tok| cand_title.contains(tok)) {
-                continue;
-            }
-            return Some(cand_id.to_string());
+        }
+        if let Some((_, id)) = best_cand {
+            return Some(id);
         }
     }
     None
