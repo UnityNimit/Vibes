@@ -188,7 +188,7 @@
   {:else if jamStore.status === 'error'}
     <!-- Error State -->
     <div class="flex-1 flex flex-col items-center justify-center min-h-[260px] sm:min-h-[300px] gap-4 sm:gap-5 my-auto">
-      <div class="w-12 h-12 sm:w-14 sm:h-14 rounded-xl sm:rounded-2xl bg-red-500/10 border border-red-500/20 text-red-400 flex items-center justify-center">
+      <div class="w-12 h-12 sm:w-14 sm:h-14 rounded-xl sm:rounded-2xl bg-red-500/10 text-red-400 flex items-center justify-center">
         <svg class="w-6 h-6 sm:w-7 sm:h-7" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
           <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
         </svg>
@@ -218,8 +218,6 @@
                   <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
                   <span>{jamStore.peerCount}</span>
                 </div>
-
-                <span class="w-px h-4 bg-white/10 shrink-0"></span>
 
                 <button
                   type="button"
@@ -282,7 +280,7 @@
             {/if}
 
             {#if jamStore.role === 'host'}
-              <div class="flex items-center justify-between gap-4 w-full pt-1 border-t border-white/[0.05]">
+              <div class="flex items-center justify-between gap-4 w-full pt-1">
                 <div class="flex flex-col gap-0.5 min-w-0">
                   <span class="text-xs sm:text-[13px] font-medium text-white">Allow participant controls</span>
                   <span class="text-[11px] text-neutral-500">Let members play, pause &amp; skip tracks</span>

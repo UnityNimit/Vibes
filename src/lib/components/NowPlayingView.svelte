@@ -1193,9 +1193,7 @@
         </button>
       </div>
     {/each}
-    <div class="{compact ? 'h-4 flex items-center mb-[6px]' : 'my-2'} w-full flex-shrink-0">
-      <div class="w-full border-t border-white/10"></div>
-    </div>
+    <div class="{compact ? 'h-2.5' : 'my-1.5'} w-full flex-shrink-0"></div>
   {/if}
 
   {#if mode === 'similar'}
@@ -1683,7 +1681,7 @@
         onclick={() => { showMobilePlaylistMenu = false; isCreatingPlaylist = false; }}
       >
         <div
-          class="w-full max-w-md bg-black border-t border-white/10 rounded-t-3xl p-5 pb-8 flex flex-col gap-3 max-h-[70vh] transform will-change-transform transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] {showMobilePlaylistMenu && isVisible ? 'translate-y-0' : 'translate-y-full'}"
+          class="w-full max-w-md bg-[#0b0b0f] rounded-t-3xl p-5 pb-8 flex flex-col gap-3 max-h-[70vh] shadow-[0_-16px_48px_rgba(0,0,0,0.95)] transform will-change-transform transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] {showMobilePlaylistMenu && isVisible ? 'translate-y-0' : 'translate-y-full'}"
           onclick={(e) => e.stopPropagation()}
         >
           <!-- Minimalist Top Bar: Just the Plus Button to add a new playlist -->
@@ -1712,7 +1710,7 @@
                 oninput={(e) => { newPlaylistInput = playlistStore.sanitizeNameInput((e.currentTarget as HTMLInputElement).value); }}
                 onpaste={(e) => { const el = e.currentTarget as HTMLInputElement; playlistStore.notifyIfOversizedPaste(e, newPlaylistInput.length, (el.selectionEnd ?? 0) - (el.selectionStart ?? 0)); }}
                 placeholder="Playlist name..."
-                class="flex-1 bg-white/[0.07] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-white/40 font-sans"
+                class="flex-1 bg-white/[0.07] focus:bg-white/[0.11] rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-neutral-500 focus:outline-none transition-colors font-sans"
               />
               <button
                 type="submit"

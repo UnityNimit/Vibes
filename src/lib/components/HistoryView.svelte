@@ -239,7 +239,7 @@
               hoveredIdx = null;
             }}
             class="group relative flex flex-col items-start px-3.5 py-3 rounded-2xl transition-all duration-200 cursor-pointer text-left active:scale-[0.98] {isActive
-              ? 'bg-[#141418] ring-1 ring-white/15'
+              ? 'bg-[#15151c]'
               : 'bg-[#0b0b0e] hover:bg-[#111115]'}"
           >
             <span

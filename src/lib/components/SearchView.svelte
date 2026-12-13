@@ -706,7 +706,7 @@
           <div class="flex flex-col w-full">
             {#each searchStore.suggestions as tag, idx (tag)}
               {@const isRecent = feedStore.recentSearches.some((s) => s.toLowerCase() === tag.toLowerCase())}
-              <div class="flex items-center justify-between gap-2 px-1.5 py-2.5 rounded-xl hover:bg-white/[0.04] active:bg-white/[0.08] transition-colors border-b border-white/[0.04]">
+              <div class="flex items-center justify-between gap-2 px-1.5 py-2.5 rounded-xl hover:bg-white/[0.04] active:bg-white/[0.08] transition-colors">
                 <button
                   type="button"
                   onmousedown={(e) => e.preventDefault()}
@@ -799,7 +799,7 @@
             <!-- Vertical Recent History List with Right-Edge Cross Buttons -->
             <div class="flex flex-col w-full">
               {#each feedStore.recentSearches as item (item)}
-                <div class="flex items-center justify-between gap-2 px-1.5 py-2.5 rounded-xl hover:bg-white/[0.04] active:bg-white/[0.08] transition-colors border-b border-white/[0.04]">
+                <div class="flex items-center justify-between gap-2 px-1.5 py-2.5 rounded-xl hover:bg-white/[0.04] active:bg-white/[0.08] transition-colors">
                   <button
                     type="button"
                     onmousedown={(e) => e.preventDefault()}
@@ -841,7 +841,7 @@
                     type="button"
                     onmousedown={(e) => e.preventDefault()}
                     onclick={() => search(tag)}
-                    class="px-3 py-1.5 rounded-full bg-[#121218] hover:bg-[#191922] border border-white/[0.06] text-xs text-neutral-300 hover:text-white transition-all cursor-pointer active:scale-95"
+                    class="px-3 py-1.5 rounded-full bg-[#121218] hover:bg-[#191922] text-xs text-neutral-300 hover:text-white transition-all cursor-pointer active:scale-95"
                   >
                     {tag}
                   </button>
@@ -909,7 +909,7 @@
             type="button"
             onmousedown={(e) => e.preventDefault()}
             onclick={() => search(tag)}
-            class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#101016] hover:bg-[#191922] border {idx === 0 ? 'border-accent/30' : 'border-white/[0.06]'} text-xs transition-all cursor-pointer active:scale-95"
+            class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg {idx === 0 ? 'bg-[#171720] text-white' : 'bg-[#101016]'} hover:bg-[#191922] text-xs transition-all cursor-pointer active:scale-95"
           >
             <svg class="w-3 h-3 text-neutral-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
               <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
@@ -958,7 +958,7 @@
                 if (activeHistoryItem === item) activeHistoryItem = null;
                 navigationStore.showToastNotification('Removed', 1100, 'neutral');
               }}
-              class="absolute right-0.5 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full bg-neutral-900/90 hover:bg-neutral-800 text-neutral-400 hover:text-white flex items-center justify-center transition-all duration-150 cursor-pointer border border-white/10 shadow-sm text-[9px] z-10 active:scale-90 {activeHistoryItem === item ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto'}"
+              class="absolute right-0.5 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full bg-neutral-900/90 hover:bg-neutral-800 text-neutral-400 hover:text-white flex items-center justify-center transition-all duration-150 cursor-pointer shadow-sm text-[9px] z-10 active:scale-90 {activeHistoryItem === item ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto'}"
               title={`Remove ${item} from history`}
               aria-label={`Remove ${item}`}
             >
@@ -1007,9 +1007,9 @@
         <button
           type="button"
           onclick={() => searchStore.setScope(chip.id)}
-          class="px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap flex-shrink-0 transition-all cursor-pointer active:scale-95 border flex items-center gap-1.5 {scope === chip.id
-            ? 'bg-accent text-accent-contrast border-accent shadow-[0_0_16px_rgba(var(--accent-rgb),0.22)]'
-            : 'bg-white/[0.05] text-neutral-300 border-white/10 hover:bg-white/[0.1]'}"
+          class="px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap flex-shrink-0 transition-all cursor-pointer active:scale-95 flex items-center gap-1.5 {scope === chip.id
+            ? 'bg-accent text-accent-contrast shadow-[0_0_16px_rgba(var(--accent-rgb),0.22)]'
+            : 'bg-white/[0.06] text-neutral-300 hover:bg-white/[0.11]'}"
         >
           <span>{chip.label}</span>
           {#if !isSearching && chipCount > 0}
@@ -1054,7 +1054,7 @@
           onkeydown={(e) => {
             if (e.key === 'Enter') (e.currentTarget as HTMLElement).click();
           }}
-          class="flex items-center gap-4 p-3.5 sm:p-4 rounded-2xl bg-[#101015] hover:bg-[#16161d] border border-white/[0.08] cursor-pointer transition-all group max-w-xl active:scale-[0.99]"
+          class="flex items-center gap-4 p-3.5 sm:p-4 rounded-2xl bg-[#101015] hover:bg-[#16161d] cursor-pointer transition-all group max-w-xl active:scale-[0.99]"
         >
           <div class="w-16 h-16 sm:w-20 sm:h-20 {topResult.kind === 'artist' ? 'rounded-full' : 'rounded-xl'} overflow-hidden bg-neutral-900 flex-shrink-0 shadow-lg">
             <TrackImage src={topResult.thumb} songId={topResult.song?.id ?? null} alt={topResult.title} class="w-full h-full object-cover" eager />
@@ -1104,7 +1104,7 @@
                 onclick={() => navigationStore.openArtist(art.browse_id, { name: art.name, thumb: art.thumb })}
                 class="{scope === 'artists' ? 'w-full' : 'w-28 sm:w-32 flex-shrink-0'} flex flex-col items-center text-center gap-2 overflow-hidden group cursor-pointer active:scale-[0.97] transition-transform"
               >
-                <div class="w-24 h-24 sm:w-28 sm:h-28 rounded-full overflow-hidden bg-[#121216] border border-white/[0.08] shadow-md flex items-center justify-center flex-shrink-0">
+                <div class="w-24 h-24 sm:w-28 sm:h-28 rounded-full overflow-hidden bg-[#121216] shadow-md flex items-center justify-center flex-shrink-0">
                   <TrackImage src={art.thumb} alt={art.name} class="w-full h-full object-cover" eager />
                 </div>
                 <div class="w-full min-w-0 px-1 overflow-hidden">
@@ -1137,7 +1137,7 @@
                 onclick={() => navigationStore.openAlbum(alb.browse_id, { title: alb.title, artist: alb.artist, thumb: alb.thumb })}
                 class="{scope === 'albums' ? 'w-full' : 'w-36 sm:w-40 flex-shrink-0'} flex flex-col gap-2 text-left overflow-hidden group cursor-pointer active:scale-[0.98] transition-transform"
               >
-                <div class="w-full aspect-square rounded-2xl overflow-hidden bg-[#121216] border border-white/[0.06] shadow-md flex-shrink-0">
+                <div class="w-full aspect-square rounded-2xl overflow-hidden bg-[#121216] shadow-md flex-shrink-0">
                   <TrackImage src={alb.thumb} alt={alb.title} class="w-full h-full object-cover" />
                 </div>
                 <div class="w-full min-w-0 px-0.5 overflow-hidden">
@@ -1170,7 +1170,7 @@
                 onclick={() => navigationStore.openCuratedPlaylist(pl.browse_id, { title: pl.title, thumb: pl.thumb })}
                 class="{scope === 'playlists' ? 'w-full' : 'w-36 sm:w-40 flex-shrink-0'} flex flex-col gap-2 text-left overflow-hidden group cursor-pointer active:scale-[0.98] transition-transform"
               >
-                <div class="w-full aspect-square rounded-2xl overflow-hidden bg-[#121216] border border-white/[0.06] shadow-md flex-shrink-0">
+                <div class="w-full aspect-square rounded-2xl overflow-hidden bg-[#121216] shadow-md flex-shrink-0">
                   <TrackImage src={pl.thumb} alt={pl.title} class="w-full h-full object-cover" />
                 </div>
                 <div class="w-full min-w-0 px-0.5 overflow-hidden">
@@ -1371,7 +1371,7 @@
               type="button"
               onpointerenter={card.onPrefetch}
               onclick={card.onClick}
-              class="h-14 rounded-lg bg-[#121218] hover:bg-[#1a1a22] active:scale-[0.98] border border-white/[0.06] flex items-center gap-2.5 pr-2.5 overflow-hidden text-left transition-all cursor-pointer group"
+              class="h-14 rounded-lg bg-[#121218] hover:bg-[#1a1a22] active:scale-[0.98] flex items-center gap-2.5 pr-2.5 overflow-hidden text-left transition-all cursor-pointer group"
             >
               <div class="w-14 h-14 flex-shrink-0 relative overflow-hidden bg-[#181822] flex items-center justify-center">
                 {#if card.kind === 'liked'}
@@ -1607,7 +1607,7 @@
                     onclick={() => navigationStore.openArtist(artist.browse_id, { name: artist.name, thumb: artist.thumb })}
                     class="flex flex-col items-center text-center gap-2 w-full cursor-pointer group active:scale-[0.97] transition-transform"
                   >
-                    <div class="w-24 h-24 rounded-full overflow-hidden bg-[#121216] border border-white/[0.08] shadow-md flex-shrink-0">
+                    <div class="w-24 h-24 rounded-full overflow-hidden bg-[#121216] shadow-md flex-shrink-0">
                       <TrackImage src={artist.thumb} alt={artist.name} class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" eager />
                     </div>
                     <div class="w-full min-w-0 px-0.5">
@@ -1624,9 +1624,9 @@
                     onclick={() => {
                       void artistStore.togglePin(artist);
                     }}
-                    class="px-3 py-1 rounded-full text-[10.5px] font-medium transition-all cursor-pointer active:scale-95 border {isPinned
-                      ? 'bg-accent text-accent-contrast border-accent'
-                      : 'bg-white/[0.06] text-neutral-200 border-white/10 hover:bg-white/[0.12]'}"
+                    class="px-3 py-1 rounded-full text-[10.5px] font-medium transition-all cursor-pointer active:scale-95 {isPinned
+                      ? 'bg-accent text-accent-contrast'
+                      : 'bg-white/[0.06] text-neutral-200 hover:bg-white/[0.12]'}"
                   >
                     {isPinned ? 'Following' : 'Follow'}
                   </button>

@@ -155,7 +155,7 @@
 
 {#if activeTooltip}
   <div
-    class="fixed pointer-events-none z-[9999] px-2.5 py-1 rounded-lg bg-[#121216]/95 border border-white/10 text-neutral-200 text-xs font-sans font-normal tracking-normal shadow-2xl backdrop-blur-md transition-opacity duration-150 animate-tooltip select-none"
+    class="fixed pointer-events-none z-[9999] px-2.5 py-1 rounded-lg bg-[#121216]/95 text-neutral-200 text-xs font-sans font-normal tracking-normal shadow-2xl backdrop-blur-md transition-opacity duration-150 animate-tooltip select-none"
     style="left: {tooltipPos.x}px; top: {tooltipPos.y}px; transform: {tooltipPos.transform};"
   >
     {activeTooltip}

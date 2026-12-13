@@ -242,7 +242,7 @@
     <!-- Inline Header Search Input replacing "Search" title on the same level -->
     <div
       data-tauri-drag-region="false"
-      class="flex-1 min-w-0 ml-1.5 mr-3 h-9 rounded-full bg-[#121218] border border-white/[0.1] focus-within:border-accent/50 flex items-center pl-3 pr-1.5 gap-2 transition-colors anim-header-search"
+      class="flex-1 min-w-0 ml-1.5 mr-3 h-9 rounded-full bg-[#121218] focus-within:bg-[#191922] flex items-center pl-3 pr-1.5 gap-2 transition-colors anim-header-search"
     >
       <svg class="w-4 h-4 text-neutral-400 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
         <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
@@ -296,7 +296,7 @@
     >
       <form
         onsubmit={handleHeaderJamSubmit}
-        class="flex items-center rounded-full bg-[#121218] border border-white/[0.1] focus-within:border-accent/50 transition-all duration-200 overflow-hidden {jamInputExpanded ? 'flex-1 min-w-0 h-9 pl-3 pr-1 gap-1.5' : 'w-[106px] h-8 pl-2.5 pr-2 gap-1.5'}"
+        class="flex items-center rounded-full bg-[#121218] focus-within:bg-[#191922] transition-all duration-200 overflow-hidden {jamInputExpanded ? 'flex-1 min-w-0 h-9 pl-3 pr-1 gap-1.5' : 'w-[106px] h-8 pl-2.5 pr-2 gap-1.5'}"
       >
         <svg class="w-3.5 h-3.5 text-neutral-400 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
           <path stroke-linecap="round" stroke-linejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />

@@ -84,7 +84,7 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       onclick={(e) => e.stopPropagation()}
-      class="w-full max-w-[300px] bg-[#0d0d10] border border-white/10 rounded-2xl shadow-2xl p-3.5 flex flex-col gap-2.5 relative text-white"
+      class="w-full max-w-[300px] bg-[#0d0d10] rounded-2xl shadow-2xl p-3.5 flex flex-col gap-2.5 relative text-white"
     >
       {#if jamStore.status === 'idle'}
         <!-- 2 Ultra-Minimalist Dual Tiles Side-by-Side -->
@@ -93,7 +93,7 @@
           <button
             type="button"
             onclick={handleStartHost}
-            class="group flex flex-col items-center justify-center gap-2.5 p-4 rounded-2xl bg-white/[0.03] border border-white/5 hover:border-accent/40 active:scale-95 transition-all cursor-pointer min-h-[120px]"
+            class="group flex flex-col items-center justify-center gap-2.5 p-4 rounded-2xl bg-white/[0.04] hover:bg-white/[0.07] active:scale-95 transition-all cursor-pointer min-h-[120px]"
             aria-label="Host Jam"
           >
             <div class="w-10 h-10 rounded-xl bg-accent/10 text-accent flex items-center justify-center group-hover:bg-accent/20 transition-colors">
@@ -103,7 +103,7 @@
           </button>
 
           <!-- Tile 2: Join Form Tile -->
-          <div class="flex flex-col items-center justify-center gap-2.5 p-4 rounded-2xl bg-white/[0.03] border border-white/5 min-h-[120px]">
+          <div class="flex flex-col items-center justify-center gap-2.5 p-4 rounded-2xl bg-white/[0.04] min-h-[120px]">
             <div class="w-10 h-10 rounded-xl bg-white/5 text-neutral-300 flex items-center justify-center">
               <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
@@ -120,7 +120,7 @@
                 autocapitalize="characters"
                 autocorrect="off"
                 spellcheck="false"
-                class="w-full bg-white/[0.04] border border-white/10 rounded-xl pl-2 pr-6 py-1.5 text-center text-xs text-white uppercase font-mono tracking-wider placeholder-neutral-600 focus:outline-none focus:border-accent transition-colors"
+                class="w-full bg-white/[0.05] focus:bg-white/[0.09] rounded-xl pl-2 pr-6 py-1.5 text-center text-xs text-white uppercase font-mono tracking-wider placeholder-neutral-600 focus:outline-none transition-colors"
               />
               <button
                 type="submit"
@@ -154,7 +154,7 @@
         </div>
       {:else if jamStore.status === 'error'}
         <div class="flex flex-col items-center justify-center py-5 gap-3 text-center">
-          <div class="w-10 h-10 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 flex items-center justify-center">
+          <div class="w-10 h-10 rounded-xl bg-red-500/10 text-red-400 flex items-center justify-center">
             <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
               <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
             </svg>
@@ -174,7 +174,7 @@
         <!-- Active Session View -->
         <div class="flex flex-col gap-2.5">
           <!-- Room Code Banner -->
-          <div class="flex items-center justify-between p-3 rounded-2xl bg-white/[0.04] border border-white/10">
+          <div class="flex items-center justify-between p-3 rounded-2xl bg-white/[0.05]">
             <button
               type="button"
               onclick={handleCopyCode}
@@ -221,7 +221,7 @@
 
           <!-- Connected Members List -->
           {#if jamStore.members.length > 0}
-            <div class="flex items-center flex-wrap gap-1.5 p-2 rounded-xl bg-white/[0.03] border border-white/5 max-h-24 overflow-y-auto">
+            <div class="flex items-center flex-wrap gap-1.5 p-2 rounded-xl bg-white/[0.04] max-h-24 overflow-y-auto">
               {#each jamStore.members as m}
                 <div class="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white/[0.02]">
                   <span class="text-xs">
@@ -245,7 +245,7 @@
 
           <!-- Host Options -->
           {#if jamStore.role === 'host'}
-            <div class="flex items-center justify-between p-2 rounded-xl bg-white/[0.03] border border-white/5">
+            <div class="flex items-center justify-between p-2 rounded-xl bg-white/[0.04]">
               <div class="w-6 h-6 rounded-lg bg-white/5 flex items-center justify-center text-neutral-400">
                 <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
@@ -257,7 +257,7 @@
                 aria-label="Toggle guest controls"
                 aria-checked={jamStore.allowGuestControls}
                 onclick={() => jamStore.toggleGuestControls()}
-                class="w-8 h-4.5 rounded-full transition-all duration-200 relative flex-shrink-0 cursor-pointer p-0.5 flex items-center {jamStore.allowGuestControls ? 'bg-accent/20 border border-accent/40' : 'bg-white/10 border border-white/10'}"
+                class="w-8 h-4.5 rounded-full transition-all duration-200 relative flex-shrink-0 cursor-pointer p-0.5 flex items-center {jamStore.allowGuestControls ? 'bg-accent/25' : 'bg-white/10'}"
               >
                 <span
                   class="w-3 h-3 rounded-full transition-transform duration-200 ease-out {jamStore.allowGuestControls ? 'translate-x-3.5 bg-accent' : 'translate-x-0 bg-neutral-500'}"

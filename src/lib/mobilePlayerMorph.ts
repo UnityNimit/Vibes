@@ -25,6 +25,7 @@ class MobilePlayerMorphController {
   private bottomNavEl: HTMLElement | null = null;
   private miniDiscEl: HTMLElement | null = null;
   private miniSpinEl: HTMLElement | null = null;
+  private miniSquircleMode = false;
   private morphAngleDeg = 0;
 
   private p = 0; // 0 = mini player resting, 1 = full Now Playing resting
@@ -130,14 +131,16 @@ class MobilePlayerMorphController {
   setMiniPlayerElements(
     bottomBarEl: HTMLElement | null,
     miniDiscEl: HTMLElement | null,
-    miniSpinEl: HTMLElement | null = null
+    miniSpinEl: HTMLElement | null = null,
+    miniSquircleMode = false
   ) {
     if (this.miniSpinEl && this.miniSpinEl !== miniSpinEl) {
       this.miniSpinEl.style.animationPlayState = '';
     }
     this.bottomBarEl = bottomBarEl;
     this.miniDiscEl = miniDiscEl;
-    this.miniSpinEl = miniSpinEl;
+    this.miniSpinEl = miniSquircleMode ? null : miniSpinEl;
+    this.miniSquircleMode = miniSquircleMode;
     this.geom = null;
     this.settledState = null;
     this.applyFrame(this.p, true);
@@ -169,7 +172,7 @@ class MobilePlayerMorphController {
   }
 
   private captureMiniDiscAngle() {
-    this.morphAngleDeg = this.readRotationDeg(this.miniSpinEl);
+    this.morphAngleDeg = this.miniSquircleMode ? 0 : this.readRotationDeg(this.miniSpinEl);
   }
 
   setNowPlayingElements(refs: {
@@ -591,23 +594,35 @@ class MobilePlayerMorphController {
       (this.sheetSurfaceEl.style as any).cornerShape = 'squircle';
     }
 
-    // 4. Shared Hero Artwork Morph (rotating circular disc <-> upright Apple squircle album art)
+    // 4. Shared Hero Artwork Morph (Experimental clean squircle <-> full squircle OR Classic spinning disc <-> upright squircle)
     if (this.heroArtTransformEl) {
-      const scale = lerp(geom.miniSize / Math.max(1, geom.fullSize), 1, p);
+      const miniScale = geom.miniSize / Math.max(1, geom.fullSize);
+      const scale = lerp(miniScale, 1, p);
       const tx = (1 - p) * (geom.miniCx - geom.fullCx);
       const ty = (1 - p) * (geom.miniCy - geom.fullCy) - sheetY;
-      const shapeT = smoothstep(0.08, 0.94, p);
-      const radiusPx = lerp(geom.fullSize * 0.5, 24, shapeT);
-      const angleT = smoothstep(0.02, 0.9, p);
-      const rotDeg = (1 - angleT) * this.morphAngleDeg;
-      this.heroArtTransformEl.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${scale.toFixed(4)}) rotate(${rotDeg.toFixed(2)}deg)`;
-      this.heroArtTransformEl.style.borderRadius = `${radiusPx.toFixed(1)}px`;
-      (this.heroArtTransformEl.style as any).cornerShape = shapeT < 0.14 ? 'round' : 'squircle';
-      this.heroArtTransformEl.style.clipPath = '';
+      if (this.miniSquircleMode) {
+        const supportsSquircle =
+          typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('corner-shape', 'squircle');
+        const startRadiusFull = Math.min(geom.fullSize * 0.34, 14 / Math.max(0.14, miniScale));
+        const radiusPx = lerp(startRadiusFull, 24, smoothstep(0, 1, p));
+        this.heroArtTransformEl.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
+        this.heroArtTransformEl.style.borderRadius = `${radiusPx.toFixed(1)}px`;
+        (this.heroArtTransformEl.style as any).cornerShape = 'squircle';
+        this.heroArtTransformEl.style.clipPath = supportsSquircle ? '' : 'url(#vibes-sq-art)';
+      } else {
+        const shapeT = smoothstep(0.08, 0.94, p);
+        const radiusPx = lerp(geom.fullSize * 0.5, 24, shapeT);
+        const angleT = smoothstep(0.02, 0.9, p);
+        const rotDeg = (1 - angleT) * this.morphAngleDeg;
+        this.heroArtTransformEl.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${scale.toFixed(4)}) rotate(${rotDeg.toFixed(2)}deg)`;
+        this.heroArtTransformEl.style.borderRadius = `${radiusPx.toFixed(1)}px`;
+        (this.heroArtTransformEl.style as any).cornerShape = shapeT < 0.14 ? 'round' : 'squircle';
+        this.heroArtTransformEl.style.clipPath = '';
+      }
     }
 
     if (this.heroVinylEl) {
-      const vinylAlpha = clamp(1 - smoothstep(0.06, 0.58, p), 0, 1);
+      const vinylAlpha = this.miniSquircleMode ? 0 : clamp(1 - smoothstep(0.06, 0.58, p), 0, 1);
       this.heroVinylEl.style.opacity = vinylAlpha.toFixed(3);
     }
 

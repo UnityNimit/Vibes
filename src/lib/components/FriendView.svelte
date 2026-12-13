@@ -313,7 +313,7 @@
     data-tauri-drag-region={!isMobileView ? true : undefined}
     onmousedown={handleTopDragMouseDown}
     ondblclick={handleTopDragDblClick}
-    class="sticky top-0 z-30 w-full -mb-[calc(3.5rem+env(safe-area-inset-top,0px))] sm:-mb-16 border-b border-transparent transition-[backdrop-filter] duration-150 cursor-default"
+    class="sticky top-0 z-30 w-full -mb-[calc(3.5rem+env(safe-area-inset-top,0px))] sm:-mb-16 transition-[backdrop-filter] duration-150 cursor-default"
     style="padding-top: {isMobileView ? 'env(safe-area-inset-top, 0px)' : '0px'};"
   >
     <div class="h-14 sm:h-16 px-4 sm:px-6 md:px-8 {isMobileView ? '' : 'pr-40'} flex items-center justify-between gap-3">
@@ -321,7 +321,7 @@
         type="button"
         data-tauri-drag-region="false"
         onclick={() => navigationStore.popDetail()}
-        class="flex items-center gap-1.5 h-9 pl-2.5 pr-3.5 rounded-full text-xs font-medium text-neutral-100 hover:text-white bg-black/45 hover:bg-black/65 backdrop-blur-xl border border-white/[0.14] shadow-[0_6px_20px_rgba(0,0,0,0.45)] transition-all cursor-pointer active:scale-95 flex-shrink-0"
+        class="flex items-center gap-1.5 h-9 pl-2.5 pr-3.5 rounded-full text-xs font-medium text-neutral-100 hover:text-white bg-black/50 hover:bg-black/68 backdrop-blur-xl shadow-[0_6px_20px_rgba(0,0,0,0.45)] transition-all cursor-pointer active:scale-95 flex-shrink-0"
       >
         <BackIcon size={17} strokeWidth={2.1} />
         <span>Back</span>
@@ -345,7 +345,7 @@
         data-tauri-drag-region="false"
         onclick={() => fetchProfile(true)}
         disabled={isLoading}
-        class="flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-medium bg-black/45 hover:bg-black/65 backdrop-blur-xl text-neutral-100 hover:text-white border border-white/[0.14] shadow-[0_6px_20px_rgba(0,0,0,0.4)] transition-all cursor-pointer active:scale-95 disabled:opacity-50 flex-shrink-0"
+        class="flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-medium bg-black/50 hover:bg-black/68 backdrop-blur-xl text-neutral-100 hover:text-white shadow-[0_6px_20px_rgba(0,0,0,0.4)] transition-all cursor-pointer active:scale-95 disabled:opacity-50 flex-shrink-0"
         title="Refresh friend profile"
         aria-label="Refresh friend profile"
       >
@@ -419,7 +419,7 @@
     <!-- Foreground Profile Hero Header -->
     <div class="relative z-10 flex flex-col sm:flex-row sm:items-end gap-5 sm:gap-7">
       <div class="relative flex-shrink-0 self-start">
-        <div class="w-28 h-28 sm:w-36 sm:h-36 rounded-full overflow-hidden bg-[#111115] border-2 {isOnline && !isGhost ? 'border-emerald-400/75 shadow-[0_0_36px_rgba(52,211,153,0.28)]' : 'border-white/20 shadow-[0_24px_60px_rgba(0,0,0,0.9)]'} flex items-center justify-center">
+        <div class="w-28 h-28 sm:w-36 sm:h-36 rounded-full overflow-hidden bg-[#111115] {isOnline && !isGhost ? 'shadow-[0_0_40px_rgba(52,211,153,0.32)]' : 'shadow-[0_24px_60px_rgba(0,0,0,0.9)]'} flex items-center justify-center">
           {#if avatarUrl}
             <img
               src={avatarUrl}
@@ -441,25 +441,25 @@
 
       <div class="flex flex-col gap-2.5 min-w-0 flex-1">
         <div class="flex items-center gap-2 flex-wrap">
-          <span class="text-[10px] font-mono tracking-widest uppercase px-2.5 py-0.5 rounded-full bg-white/[0.1] backdrop-blur-md text-neutral-100 border border-white/[0.14]">
+          <span class="text-[10px] font-mono tracking-widest uppercase px-2.5 py-0.5 rounded-full bg-white/[0.12] backdrop-blur-md text-neutral-100">
             Friend
           </span>
           {#if friendCode}
             <span class="text-xs text-neutral-300/80 font-mono">#{friendCode}</span>
           {/if}
           {#if isGhost}
-            <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/[0.08] backdrop-blur-md text-neutral-200 text-[10px] font-medium border border-white/[0.12]">
+            <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/[0.1] backdrop-blur-md text-neutral-200 text-[10px] font-medium">
               Ghost Mode
             </span>
           {:else if isOnline}
-            <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/18 backdrop-blur-md text-emerald-300 text-[10px] font-medium border border-emerald-500/25">
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 backdrop-blur-md text-emerald-300 text-[10px] font-medium">
               <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
               Live
             </span>
           {/if}
           {#if tasteMatch}
             <span
-              class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-accent/20 backdrop-blur-md text-accent text-[10px] font-semibold border border-accent/30"
+              class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-accent/20 backdrop-blur-md text-accent text-[10px] font-semibold"
               title={tasteMatch.sharedArtists.length > 0 ? `Shared artists: ${tasteMatch.sharedArtists.join(', ')}` : 'Taste compatibility based on listening history'}
             >
               {tasteMatch.percent}% Match
@@ -495,7 +495,7 @@
               <button
                 type="button"
                 onclick={shuffleTopSongs}
-                class="p-2.5 rounded-full bg-white/[0.1] hover:bg-white/[0.18] backdrop-blur-md border border-white/[0.12] text-neutral-100 hover:text-white transition-all cursor-pointer active:scale-95"
+                class="p-2.5 rounded-full bg-white/[0.12] hover:bg-white/[0.2] backdrop-blur-md text-neutral-100 hover:text-white transition-all cursor-pointer active:scale-95"
                 title="Shuffle friend's top songs"
                 aria-label="Shuffle friend's top songs"
               >
@@ -511,7 +511,7 @@
           {/if}
 
           {#if inSameJam}
-            <span class="px-3.5 py-2 rounded-full bg-accent/18 backdrop-blur-md text-accent text-xs font-medium border border-accent/25">
+            <span class="px-3.5 py-2 rounded-full bg-accent/18 backdrop-blur-md text-accent text-xs font-medium">
               In Jam Together
             </span>
           {:else if isOnline}
@@ -519,9 +519,9 @@
               type="button"
               onclick={() => socialStore.inviteFriendToJam(getJamActionFriend())}
               disabled={hasInvitedJam}
-              class="px-4 py-2 rounded-full text-xs font-medium transition-all cursor-pointer active:scale-95 border {hasInvitedJam
-                ? 'bg-white/[0.06] text-neutral-400 border-white/10 backdrop-blur-md'
-                : 'bg-white text-black border-white hover:bg-neutral-200 shadow-[0_8px_24px_rgba(0,0,0,0.35)]'}"
+              class="px-4 py-2 rounded-full text-xs font-medium transition-all cursor-pointer active:scale-95 {hasInvitedJam
+                ? 'bg-white/[0.06] text-neutral-400 backdrop-blur-md'
+                : 'bg-white text-black hover:bg-neutral-200 shadow-[0_8px_24px_rgba(0,0,0,0.35)]'}"
             >
               {hasInvitedJam ? 'Invited' : 'Invite to Jam'}
             </button>
@@ -530,9 +530,9 @@
                 type="button"
                 onclick={() => socialStore.requestJoinFriend(getJamActionFriend())}
                 disabled={hasRequestedJoin}
-                class="px-4 py-2 rounded-full text-xs font-medium transition-all cursor-pointer active:scale-95 border backdrop-blur-md {hasRequestedJoin
-                  ? 'bg-white/[0.06] text-neutral-400 border-white/10'
-                  : 'bg-white/[0.1] text-white border-white/15 hover:bg-white/[0.18]'}"
+                class="px-4 py-2 rounded-full text-xs font-medium transition-all cursor-pointer active:scale-95 backdrop-blur-md {hasRequestedJoin
+                  ? 'bg-white/[0.06] text-neutral-400'
+                  : 'bg-white/[0.12] text-white hover:bg-white/[0.2]'}"
               >
                 {hasRequestedJoin ? 'Requested' : 'Join Jam'}
               </button>
@@ -555,7 +555,7 @@
       onpointerenter={() => player.prefetchStream(liveSong!)}
       onclick={() => playSongList([liveSong!], 0, `${displayName} • Live`)}
       onkeydown={(e) => { if (e.key === 'Enter') playSongList([liveSong!], 0, `${displayName} • Live`); }}
-      class="flex items-center justify-between gap-4 p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-[#14141b] via-[#101016] to-black border border-white/[0.08] hover:border-accent/40 transition-all cursor-pointer group"
+      class="flex items-center justify-between gap-4 p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-[#15151d] via-[#101016] to-[#0a0a0e] hover:from-[#1b1b25] transition-all cursor-pointer group shadow-[0_12px_32px_rgba(0,0,0,0.5)]"
     >
       <div class="flex items-center gap-3.5 min-w-0 flex-1">
         <div class="w-14 h-14 rounded-xl overflow-hidden bg-neutral-900 flex-shrink-0 relative shadow-lg">
@@ -586,7 +586,7 @@
   {#if isLoading && !profileData}
     <GhostSkeletons variant="friend_body" />
   {:else if errorMsg && !profileData}
-    <div class="py-14 flex flex-col items-center justify-center gap-3 text-center rounded-2xl bg-white/[0.02] border border-white/[0.06]">
+    <div class="py-14 flex flex-col items-center justify-center gap-3 text-center rounded-2xl bg-white/[0.03]">
       <p class="text-sm text-neutral-400">{errorMsg}</p>
       <button
         type="button"
@@ -598,7 +598,7 @@
     </div>
   {:else if profileData}
     {#if !profileData.shareProfile}
-      <div class="py-14 px-6 flex flex-col items-center justify-center gap-2 text-center rounded-2xl bg-white/[0.02] border border-white/[0.06]">
+      <div class="py-14 px-6 flex flex-col items-center justify-center gap-2 text-center rounded-2xl bg-white/[0.03]">
         <div class="w-11 h-11 rounded-full bg-white/[0.06] flex items-center justify-center text-neutral-400 mb-1">
           <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
@@ -614,19 +614,19 @@
       <!-- Minimalist Listening Stats Strip -->
       {#if profileData.stats.totalPlays > 0 || profileData.stats.totalSecondsAllTime > 0}
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-          <div class="p-3.5 rounded-2xl bg-white/[0.04] border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] flex flex-col gap-1">
+          <div class="p-3.5 rounded-2xl bg-white/[0.045] flex flex-col gap-1">
             <span class="text-[10px] font-mono uppercase tracking-wider text-neutral-500">This Week</span>
             <span class="text-lg font-bold text-white tracking-tight">{formatDurationTotal(profileData.stats.totalSecondsWeek)}</span>
           </div>
-          <div class="p-3.5 rounded-2xl bg-white/[0.04] border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] flex flex-col gap-1">
+          <div class="p-3.5 rounded-2xl bg-white/[0.045] flex flex-col gap-1">
             <span class="text-[10px] font-mono uppercase tracking-wider text-neutral-500">All-Time</span>
             <span class="text-lg font-bold text-white tracking-tight">{formatDurationTotal(profileData.stats.totalSecondsAllTime)}</span>
           </div>
-          <div class="p-3.5 rounded-2xl bg-white/[0.04] border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] flex flex-col gap-1">
+          <div class="p-3.5 rounded-2xl bg-white/[0.045] flex flex-col gap-1">
             <span class="text-[10px] font-mono uppercase tracking-wider text-neutral-500">Tracked Plays</span>
             <span class="text-lg font-bold text-white tracking-tight">{profileData.stats.totalPlays.toLocaleString()}</span>
           </div>
-          <div class="p-3.5 rounded-2xl bg-white/[0.04] border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] flex flex-col gap-1">
+          <div class="p-3.5 rounded-2xl bg-white/[0.045] flex flex-col gap-1">
             <span class="text-[10px] font-mono uppercase tracking-wider text-neutral-500">Artists Heard</span>
             <span class="text-lg font-bold text-white tracking-tight">{profileData.stats.uniqueArtists.toLocaleString()}</span>
           </div>
@@ -730,7 +730,7 @@
                 onclick={() => navigationStore.openArtist(artist.browseId, { name: artist.name, thumb: artist.thumb })}
                 class="w-24 sm:w-28 flex-shrink-0 flex flex-col items-center text-center gap-2 p-2 rounded-2xl hover:bg-white/[0.05] active:scale-[0.98] transition-all cursor-pointer group"
               >
-                <div class="w-20 h-20 sm:w-24 sm:h-24 rounded-full overflow-hidden bg-neutral-900 border border-white/10">
+                <div class="w-20 h-20 sm:w-24 sm:h-24 rounded-full overflow-hidden bg-neutral-900">
                   <TrackImage src={artist.thumb} alt={artist.name} class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
                 </div>
                 <span class="text-xs font-semibold text-white truncate w-full group-hover:text-accent transition-colors">
@@ -758,11 +758,11 @@
                 onclick={() => {
                   selectedPlaylist = isSelected ? null : pl;
                 }}
-                class="w-36 sm:w-44 flex-shrink-0 flex flex-col gap-2 text-left p-2 rounded-2xl transition-all cursor-pointer group border {isSelected
-                  ? 'bg-accent/15 border-accent/40'
-                  : 'border-transparent hover:bg-white/[0.05]'}"
+                class="w-36 sm:w-44 flex-shrink-0 flex flex-col gap-2 text-left p-2 rounded-2xl transition-all cursor-pointer group {isSelected
+                  ? 'bg-accent/18 shadow-[0_8px_24px_rgba(0,0,0,0.5)]'
+                  : 'hover:bg-white/[0.05]'}"
               >
-                <div class="w-full aspect-square rounded-xl overflow-hidden bg-neutral-900 border border-white/10 relative">
+                <div class="w-full aspect-square rounded-xl overflow-hidden bg-neutral-900 relative">
                   {#if pl.coverThumb}
                     <TrackImage src={pl.coverThumb} alt={pl.name} class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
                   {:else}
@@ -786,7 +786,7 @@
           {#if selectedPlaylist}
             {@const pl = selectedPlaylist}
             {@const isCopied = savedPlaylistIds.has(pl.id)}
-            <div class="p-4 rounded-2xl bg-[#0e0e14]/90 border border-white/[0.09] flex flex-col gap-3">
+            <div class="p-4 rounded-2xl bg-[#0e0e14]/90 shadow-[0_14px_36px_rgba(0,0,0,0.65)] flex flex-col gap-3">
               <div class="flex items-center justify-between gap-3 flex-wrap">
                 <div class="flex flex-col min-w-0">
                   <span class="text-sm font-bold text-white truncate">{pl.name}</span>
@@ -807,9 +807,9 @@
                       type="button"
                       onclick={() => handleSavePlaylistCopy(pl)}
                       disabled={savingPlaylistId === pl.id || isCopied}
-                      class="px-3.5 py-1.5 rounded-full text-xs font-medium transition-all cursor-pointer active:scale-95 border {isCopied
-                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                        : 'bg-white/[0.08] text-white border-white/10 hover:bg-white/[0.15]'}"
+                      class="px-3.5 py-1.5 rounded-full text-xs font-medium transition-all cursor-pointer active:scale-95 {isCopied
+                        ? 'bg-emerald-500/18 text-emerald-300'
+                        : 'bg-white/[0.08] text-white hover:bg-white/[0.15]'}"
                     >
                       {savingPlaylistId === pl.id ? 'Saving...' : isCopied ? 'Saved' : 'Save Copy'}
                     </button>
@@ -878,7 +878,7 @@
                 onclick={() => navigationStore.openAlbum(album.browseId, { title: album.title, artist: album.artist, thumb: album.thumb })}
                 class="w-36 sm:w-44 flex-shrink-0 flex flex-col gap-2 text-left p-2 rounded-2xl hover:bg-white/[0.05] active:scale-[0.98] transition-all cursor-pointer group"
               >
-                <div class="w-full aspect-square rounded-xl overflow-hidden bg-neutral-900 border border-white/10">
+                <div class="w-full aspect-square rounded-xl overflow-hidden bg-neutral-900">
                   <TrackImage src={album.thumb} alt={album.title} class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
                 </div>
                 <div class="flex flex-col min-w-0">
@@ -951,7 +951,7 @@
       {/if}
 
       {#if profileData.topSongs.length === 0 && profileData.pinnedArtists.length === 0 && profileData.playlists.length === 0 && profileData.savedAlbums.length === 0 && profileData.recentlyPlayed.length === 0 && !liveSong}
-        <div class="py-12 px-6 text-center rounded-2xl bg-white/[0.02] border border-white/[0.06] flex flex-col items-center gap-2">
+        <div class="py-12 px-6 text-center rounded-2xl bg-white/[0.03] flex flex-col items-center gap-2">
           <p class="text-sm font-medium text-neutral-300">No listening showcase yet</p>
           <p class="text-xs text-neutral-500 max-w-xs">
             Once {displayName} plays music or saves playlists on Vibes, their top songs and library will appear here.

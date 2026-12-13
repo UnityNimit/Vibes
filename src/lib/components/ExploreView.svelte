@@ -110,7 +110,7 @@
   class="flex-1 h-full overflow-y-auto p-6 flex flex-col gap-5 smooth-scroll-container"
 >
   <!-- Minimalist Header & Category Selector -->
-  <div class="flex items-center justify-between border-b border-white/5 pb-4">
+  <div class="flex items-center justify-between pb-2">
     <h1 class="text-base font-semibold text-white tracking-tight">Explore</h1>
 
     <div class="flex items-center gap-1.5">
@@ -141,7 +141,7 @@
           onpointerenter={() => player.prefetchStream(song)}
           onclick={() => player.play(song, { type: 'search', title: `Explore: ${activeCategory}`, songs: trendingSongs }, i)}
           onkeydown={(e) => { if (e.key === 'Enter') player.play(song, { type: 'search', title: `Explore: ${activeCategory}`, songs: trendingSongs }, i); }}
-          class="group bg-[#121214] hover:bg-[#1a1a1d] p-2.5 rounded-lg border border-white/5 cursor-pointer transition-colors flex flex-col gap-2.5 virtual-carousel-card"
+          class="group bg-[#121214] hover:bg-[#1a1a1d] p-2.5 rounded-lg cursor-pointer transition-colors flex flex-col gap-2.5 virtual-carousel-card"
         >
           <!-- Thumbnail with Overlay Play Button -->
           <div class="relative w-full aspect-square rounded-lg bg-neutral-900 overflow-hidden flex-shrink-0">

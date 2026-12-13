@@ -10,6 +10,7 @@
   import { mobilePlayerMorph } from '../mobilePlayerMorph';
   import { clamp, evaluateCriticalSpring, lerp } from '../spring';
   import WaveProgressBar from './WaveProgressBar.svelte';
+  import LiquidProgressFill from './LiquidProgressFill.svelte';
   import TrackImage from './TrackImage.svelte';
   import RepeatIcon from './RepeatIcon.svelte';
   import PlayPauseIcon from './PlayPauseIcon.svelte';
@@ -50,6 +51,68 @@
   let dismissSpringRafId: number | null = null;
   let isDismissAnimatingOut = false;
   let suppressClickUntil = 0;
+
+  let isDesktopScrubbing = $state(false);
+  let desktopScrubRatio = $state<number | null>(null);
+  let desktopHoverRatio = $state<number | null>(null);
+
+  function computeBarRatio(clientX: number): number | null {
+    if (!bottomBarEl) return null;
+    const rect = bottomBarEl.getBoundingClientRect();
+    if (rect.width <= 0) return null;
+    return clamp((clientX - rect.left) / rect.width, 0, 1);
+  }
+
+  function isInteractiveBarTarget(target: EventTarget | null): boolean {
+    const el = target as HTMLElement | null;
+    if (!el) return false;
+    return Boolean(el.closest('button, input, a, [role="button"], [data-no-scrub]'));
+  }
+
+  function handleDesktopPointerDown(e: PointerEvent) {
+    if (isMobilePlayer || !isExperimental || e.button !== 0 || isInteractiveBarTarget(e.target)) return;
+    if (!bottomBarEl || player.duration <= 0) return;
+    const r = computeBarRatio(e.clientX);
+    if (r === null) return;
+    isDesktopScrubbing = true;
+    desktopScrubRatio = r;
+    desktopHoverRatio = r;
+    try { bottomBarEl.setPointerCapture(e.pointerId); } catch {}
+  }
+
+  function handleDesktopPointerMove(e: PointerEvent) {
+    if (isMobilePlayer || !isExperimental) return;
+    if (isDesktopScrubbing) {
+      const r = computeBarRatio(e.clientX);
+      if (r !== null) {
+        desktopScrubRatio = r;
+        desktopHoverRatio = r;
+      }
+      return;
+    }
+    if (isInteractiveBarTarget(e.target)) {
+      desktopHoverRatio = null;
+      return;
+    }
+    desktopHoverRatio = computeBarRatio(e.clientX);
+  }
+
+  function handleDesktopPointerUp(e: PointerEvent) {
+    if (!isDesktopScrubbing) return;
+    const r = computeBarRatio(e.clientX) ?? desktopScrubRatio;
+    isDesktopScrubbing = false;
+    desktopScrubRatio = null;
+    try { bottomBarEl?.releasePointerCapture(e.pointerId); } catch {}
+    if (r !== null && player.duration > 0) {
+      player.seek(r * player.duration);
+    }
+  }
+
+  function handleDesktopPointerLeave() {
+    if (!isDesktopScrubbing) {
+      desktopHoverRatio = null;
+    }
+  }
 
   function cancelDismissAnimations() {
     if (dismissDragRafId !== null) {
@@ -145,10 +208,11 @@
   });
 
   $effect(() => {
+    const squircleMode = useBottomNav;
     if (isMobilePlayer && player.currentSong && bottomBarEl) {
-      mobilePlayerMorph.setMiniPlayerElements(bottomBarEl, miniDiscEl, miniSpinEl);
+      mobilePlayerMorph.setMiniPlayerElements(bottomBarEl, miniDiscEl, squircleMode ? null : miniSpinEl, squircleMode);
     } else {
-      mobilePlayerMorph.setMiniPlayerElements(null, null, null);
+      mobilePlayerMorph.setMiniPlayerElements(null, null, null, false);
     }
   });
 
@@ -421,86 +485,125 @@
     ontouchmove={handleBarTouchMove}
     ontouchend={handleBarTouchEnd}
     ontouchcancel={handleBarTouchEnd}
+    onpointerdown={handleDesktopPointerDown}
+    onpointermove={handleDesktopPointerMove}
+    onpointerup={handleDesktopPointerUp}
+    onpointercancel={handleDesktopPointerUp}
+    onpointerleave={handleDesktopPointerLeave}
     onclickcapture={handleBarClickCapture}
     class="fixed z-40 flex items-center justify-between select-none font-sans overflow-visible {useBottomNav
-      ? 'left-3 right-3 h-[3.9rem] rounded-2xl vibes-squircle bg-[#14141c]/62 backdrop-blur-2xl backdrop-saturate-150 border border-white/[0.13] shadow-[0_14px_40px_rgba(0,0,0,0.78),inset_0_1px_0_rgba(255,255,255,0.14)] px-3.5 will-change-[transform,opacity]'
+      ? 'left-3 right-3 h-[3.9rem] rounded-2xl vibes-squircle bg-[#111118]/72 backdrop-blur-2xl backdrop-saturate-150 shadow-[0_14px_40px_rgba(0,0,0,0.8),inset_0_1px_0_rgba(255,255,255,0.12)] px-3.5 will-change-[transform,opacity]'
       : isMobilePlayer
         ? 'left-0 right-0 bottom-0 bg-[#0a0a0c] will-change-[transform,opacity] px-4 shadow-2xl'
         : isExperimental
-          ? 'left-[4.75rem] right-4 bottom-3 h-[4.75rem] rounded-3xl vibes-squircle bg-[#101017]/68 backdrop-blur-2xl backdrop-saturate-150 border border-white/[0.11] shadow-[0_18px_48px_rgba(0,0,0,0.82),inset_0_1px_0_rgba(255,255,255,0.12)] px-5 transition-[transform,opacity] duration-300'
+          ? 'left-[4.75rem] right-4 bottom-3 h-[4.75rem] rounded-3xl vibes-squircle bg-[#0f0f15]/74 backdrop-blur-2xl backdrop-saturate-150 shadow-[0_18px_48px_rgba(0,0,0,0.84),inset_0_1px_0_rgba(255,255,255,0.10)] px-5 transition-[transform,opacity] duration-300 ' + (desktopHoverRatio !== null || isDesktopScrubbing ? 'cursor-ew-resize' : '')
           : 'left-0 right-0 bottom-0 h-20 bg-black/95 backdrop-blur-2xl transition-[transform,opacity] duration-300 px-4 sm:px-6 shadow-2xl'}"
     style="{useBottomNav ? 'bottom: calc(3.5rem + env(safe-area-inset-bottom, 0px) + 0.55rem); touch-action: none;' : isMobilePlayer ? 'height: calc(5rem + env(safe-area-inset-bottom, 0px)); padding-bottom: env(safe-area-inset-bottom, 0px); touch-action: none;' : ''}"
   >
-    {#if isMobilePlayer}
-      <!-- Animated Wave Progress Bar for Mobile -->
+    {#if isExperimental}
+      <!-- Liquid Water Progress Fill spanning complete Experimental floating capsule -->
       <div
-        data-no-card-swipe="true"
-        class="absolute flex items-center z-30 select-none overflow-hidden {useBottomNav ? '-bottom-[5px] left-5 right-5 h-3' : 'top-0 right-0 h-4 -translate-y-2'}"
-        style={useBottomNav ? '' : 'left: 84px;'}
+        class="absolute inset-0 {isMobilePlayer ? 'rounded-2xl' : 'rounded-3xl'} vibes-squircle overflow-hidden pointer-events-none z-0"
       >
-        <WaveProgressBar
-          height={useBottomNav ? 12 : 16}
-          amplitude={useBottomNav ? 1.45 : 2.0}
-          wavelength={useBottomNav ? 16 : 18}
-          thumbRadius={useBottomNav ? 2.5 : 3.5}
-          class="w-full"
-          active={isMobilePlayer && currentTab !== 'now_playing'}
+        <LiquidProgressFill
+          variant={isMobilePlayer ? 'mobile' : 'desktop'}
+          overrideRatio={isMobilePlayer ? null : desktopScrubRatio}
+          hoverRatio={isMobilePlayer ? null : desktopHoverRatio}
+          active={currentTab !== 'now_playing'}
         />
       </div>
+    {/if}
+
+    {#if isMobilePlayer}
+      {#if !useBottomNav}
+        <!-- Animated Wave Progress Bar for Classic Mobile -->
+        <div
+          data-no-card-swipe="true"
+          class="absolute flex items-center z-30 select-none overflow-hidden top-0 right-0 h-4 -translate-y-2"
+          style="left: 84px;"
+        >
+          <WaveProgressBar
+            height={16}
+            amplitude={2.0}
+            wavelength={18}
+            thumbRadius={3.5}
+            class="w-full"
+            active={isMobilePlayer && currentTab !== 'now_playing'}
+          />
+        </div>
+      {/if}
 
       <!-- Android Mobile Bottom Player Layout -->
       <!-- svelte-ignore a11y_click_events_have_key_events -->
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         onclick={onToggleNowPlaying}
-        class="flex items-center justify-between w-full h-full relative cursor-pointer"
+        class="flex items-center justify-between w-full h-full relative z-10 cursor-pointer"
       >
-        <!-- Left: Vinyl Disc + Title + Artist (flexible width) -->
+        <!-- Left: Clean Squircle (Experimental) or Rotating Disc (Classic) + Title + Artist -->
         <div class="flex items-center {useBottomNav ? 'gap-3 pr-2' : 'gap-3 pr-3'} min-w-0 flex-1">
-          <!-- Rotating Vinyl/CD Artwork -->
-          <div
-            bind:this={miniDiscEl}
-            class="relative {useBottomNav ? 'w-12 h-12 shadow-[0_6px_18px_rgba(0,0,0,0.6)]' : 'w-16 h-16 -translate-y-3 shadow-[0_8px_24px_rgba(0,0,0,0.85)]'} rounded-full flex items-center justify-center flex-shrink-0 will-change-[transform,opacity]"
-            aria-label="Open Now Playing"
-          >
-            <!-- The Spinning Circular Disc -->
+          {#if useBottomNav}
+            <!-- Clean Apple G2 Squircle Artwork (Experimental UI) -->
             <div
-              bind:this={miniSpinEl}
-              class="relative w-full h-full rounded-full overflow-hidden cd-disc {player.isPlaying && currentTab !== 'now_playing' ? '' : 'cd-paused'} border border-white/20"
+              bind:this={miniDiscEl}
+              class="relative w-11 h-11 rounded-xl vibes-squircle vibes-squircle-art overflow-hidden bg-[#14141c] shadow-[0_6px_18px_rgba(0,0,0,0.55)] flex items-center justify-center flex-shrink-0 will-change-[transform,opacity]"
+              aria-label="Open Now Playing"
             >
               <TrackImage
                 src={player.currentSong.thumb}
                 songId={player.currentSong.id}
                 alt={player.currentSong.title}
                 class="w-full h-full object-cover select-none pointer-events-none"
-                iconClass="w-6 h-6 text-neutral-500"
+                iconClass="w-5 h-5 text-neutral-500"
                 highQuality={false}
               />
 
-              <!-- Iridescent Vinyl/CD Grooves & Radial Reflection -->
-              <div class="absolute inset-0 rounded-full bg-gradient-to-tr from-white/15 via-transparent to-white/20 pointer-events-none"></div>
+              {#if player.isLoading}
+                <div class="absolute inset-0 bg-black/65 rounded-xl vibes-squircle flex items-center justify-center z-10">
+                  <div class="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                </div>
+              {/if}
+            </div>
+          {:else}
+            <!-- Classic Rotating Vinyl/CD Artwork -->
+            <div
+              bind:this={miniDiscEl}
+              class="relative w-16 h-16 -translate-y-3 shadow-[0_8px_24px_rgba(0,0,0,0.85)] rounded-full flex items-center justify-center flex-shrink-0 will-change-[transform,opacity]"
+              aria-label="Open Now Playing"
+            >
+              <div
+                bind:this={miniSpinEl}
+                class="relative w-full h-full rounded-full overflow-hidden cd-disc {player.isPlaying && currentTab !== 'now_playing' ? '' : 'cd-paused'}"
+              >
+                <TrackImage
+                  src={player.currentSong.thumb}
+                  songId={player.currentSong.id}
+                  alt={player.currentSong.title}
+                  class="w-full h-full object-cover select-none pointer-events-none"
+                  iconClass="w-6 h-6 text-neutral-500"
+                  highQuality={false}
+                />
 
-              <!-- Concentric Vinyl Groove Rings -->
-              <div class="absolute {useBottomNav ? 'inset-1.5' : 'inset-2'} rounded-full border border-white/10 pointer-events-none"></div>
-              <div class="absolute {useBottomNav ? 'inset-3' : 'inset-4'} rounded-full border border-white/[0.07] pointer-events-none"></div>
-
-              <!-- Center Spindle Hole / Ring of the CD -->
-              <div class="absolute inset-0 flex items-center justify-center pointer-events-none">
-                <div class="{useBottomNav ? 'w-3.5 h-3.5' : 'w-4 h-4'} rounded-full bg-black/95 border border-white/40 flex items-center justify-center shadow-lg">
-                  <div class="{useBottomNav ? 'w-1 h-1' : 'w-1.5 h-1.5'} rounded-full bg-neutral-200 shadow-sm"></div>
+                <div class="absolute inset-0 rounded-full bg-gradient-to-tr from-white/15 via-transparent to-white/20 pointer-events-none"></div>
+                <div class="absolute inset-2 rounded-full border border-white/10 pointer-events-none"></div>
+                <div class="absolute inset-4 rounded-full border border-white/[0.07] pointer-events-none"></div>
+                <div class="absolute inset-0 flex items-center justify-center pointer-events-none">
+                  <div class="w-4 h-4 rounded-full bg-black/95 flex items-center justify-center shadow-lg">
+                    <div class="w-1.5 h-1.5 rounded-full bg-neutral-200 shadow-sm"></div>
+                  </div>
                 </div>
               </div>
-            </div>
 
-            {#if player.isLoading}
-              <div class="absolute inset-0 bg-black/70 rounded-full flex items-center justify-center z-10">
-                <div class="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-              </div>
-            {/if}
-          </div>
+              {#if player.isLoading}
+                <div class="absolute inset-0 bg-black/70 rounded-full flex items-center justify-center z-10">
+                  <div class="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                </div>
+              {/if}
+            </div>
+          {/if}
 
           <!-- Title & Artist -->
-          <div class="flex flex-col min-w-0 flex-1 overflow-hidden">
+          <div class="flex flex-col min-w-0 flex-1 overflow-hidden {useBottomNav ? '[text-shadow:0_1px_3px_rgba(0,0,0,0.85)]' : ''}">
             <div class="flex items-center min-w-0">
               <div
                 bind:this={titleContainerEl}
@@ -578,15 +681,14 @@
       </div>
     {:else}
       <!-- Left Section: Track Artwork & Info (Expanded width for song name) -->
-      <div class="flex items-center gap-4 min-w-0 w-72 sm:w-80 md:w-96 flex-shrink-0">
-      <!-- Floating Borderless Vinyl/CD Artwork Poking Out of the Bottom Player Bar -->
-      <button
-        onclick={onToggleNowPlaying}
-        class="relative {isExperimental ? 'w-14 h-14 sm:w-16 sm:h-16 -translate-y-2' : 'w-16 h-16 sm:w-[72px] sm:h-[72px] -translate-y-3 sm:-translate-y-4'} rounded-full flex items-center justify-center flex-shrink-0 cursor-pointer group shadow-[0_8px_24px_rgba(0,0,0,0.85)] hover:scale-105 transition-transform duration-200"
-        title="Open Now Playing"
-      >
-        <!-- The Spinning Circular Disc (No outer container box) -->
-        <div class="relative w-full h-full rounded-full overflow-hidden cd-disc {player.isPlaying ? '' : 'cd-paused'} border border-white/20">
+      <div class="relative z-10 flex items-center gap-4 min-w-0 w-72 sm:w-80 md:w-96 flex-shrink-0">
+      {#if isExperimental}
+        <!-- Clean Apple G2 Squircle Artwork (Experimental Desktop UI) -->
+        <button
+          onclick={onToggleNowPlaying}
+          class="relative w-12 h-12 sm:w-14 sm:h-14 rounded-2xl vibes-squircle vibes-squircle-art overflow-hidden bg-[#14141c] flex items-center justify-center flex-shrink-0 cursor-pointer group shadow-[0_8px_24px_rgba(0,0,0,0.65)] hover:scale-105 transition-transform duration-200"
+          title="Open Now Playing"
+        >
           <TrackImage
             src={player.currentSong.thumb}
             songId={player.currentSong.id}
@@ -596,37 +698,62 @@
             highQuality={false}
           />
 
-          <!-- Iridescent Vinyl/CD Grooves & Radial Reflection -->
-          <div class="absolute inset-0 rounded-full bg-gradient-to-tr from-white/15 via-transparent to-white/20 pointer-events-none"></div>
+          {#if player.isLoading}
+            <div class="absolute inset-0 bg-black/65 rounded-2xl vibes-squircle flex items-center justify-center z-10">
+              <div class="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+            </div>
+          {/if}
 
-          <!-- Concentric Vinyl Groove Rings -->
-          <div class="absolute inset-2 rounded-full border border-white/10 pointer-events-none"></div>
-          <div class="absolute inset-4 rounded-full border border-white/[0.07] pointer-events-none"></div>
+          <div class="absolute inset-0 bg-black/40 rounded-2xl vibes-squircle opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center z-10 pointer-events-none">
+            <svg class="w-5 h-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
+            </svg>
+          </div>
+        </button>
+      {:else}
+        <!-- Classic Floating Vinyl/CD Artwork Poking Out of the Bottom Player Bar -->
+        <button
+          onclick={onToggleNowPlaying}
+          class="relative w-16 h-16 sm:w-[72px] sm:h-[72px] -translate-y-3 sm:-translate-y-4 rounded-full flex items-center justify-center flex-shrink-0 cursor-pointer group shadow-[0_8px_24px_rgba(0,0,0,0.85)] hover:scale-105 transition-transform duration-200"
+          title="Open Now Playing"
+        >
+          <!-- The Spinning Circular Disc -->
+          <div class="relative w-full h-full rounded-full overflow-hidden cd-disc {player.isPlaying ? '' : 'cd-paused'}">
+            <TrackImage
+              src={player.currentSong.thumb}
+              songId={player.currentSong.id}
+              alt={player.currentSong.title}
+              class="w-full h-full object-cover select-none pointer-events-none"
+              iconClass="w-6 h-6 text-neutral-500"
+              highQuality={false}
+            />
 
-          <!-- Center Spindle Hole / Ring of the CD -->
-          <div class="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <div class="w-4 h-4 rounded-full bg-black/95 border border-white/40 flex items-center justify-center shadow-lg">
-              <div class="w-1.5 h-1.5 rounded-full bg-neutral-200 shadow-sm"></div>
+            <div class="absolute inset-0 rounded-full bg-gradient-to-tr from-white/15 via-transparent to-white/20 pointer-events-none"></div>
+            <div class="absolute inset-2 rounded-full border border-white/10 pointer-events-none"></div>
+            <div class="absolute inset-4 rounded-full border border-white/[0.07] pointer-events-none"></div>
+            <div class="absolute inset-0 flex items-center justify-center pointer-events-none">
+              <div class="w-4 h-4 rounded-full bg-black/95 flex items-center justify-center shadow-lg">
+                <div class="w-1.5 h-1.5 rounded-full bg-neutral-200 shadow-sm"></div>
+              </div>
             </div>
           </div>
-        </div>
 
-        {#if player.isLoading}
-          <div class="absolute inset-0 bg-black/70 rounded-full flex items-center justify-center z-10">
-            <div class="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+          {#if player.isLoading}
+            <div class="absolute inset-0 bg-black/70 rounded-full flex items-center justify-center z-10">
+              <div class="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+            </div>
+          {/if}
+
+          <div class="absolute inset-0 bg-black/40 rounded-full opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center z-10 pointer-events-none">
+            <svg class="w-5 h-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
+            </svg>
           </div>
-        {/if}
-
-        <!-- Hover Overlay -->
-        <div class="absolute inset-0 bg-black/40 rounded-full opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center z-10 pointer-events-none">
-          <svg class="w-5 h-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
-          </svg>
-        </div>
-      </button>
+        </button>
+      {/if}
 
       <!-- Metadata with Wide Space & Smooth Marquee for Long Names -->
-      <div class="flex flex-col min-w-0 flex-1 overflow-hidden">
+      <div class="flex flex-col min-w-0 flex-1 overflow-hidden {isExperimental ? '[text-shadow:0_1px_2px_rgba(0,0,0,0.85)]' : ''}">
         <div class="flex items-center gap-1.5 min-w-0">
           <div
             bind:this={titleContainerEl}
@@ -683,7 +810,7 @@
     </div>
 
     <!-- Center Section: Playback Controls & Wave Scrubber -->
-    <div class="flex-1 max-w-2xl px-4 flex flex-col items-center gap-1">
+    <div class="relative z-10 flex-1 max-w-2xl px-4 flex flex-col items-center gap-1">
       <!-- Controls Row (Unified, Ergonomic Button Spacing & Sizing) -->
       <div class="flex items-center gap-2 sm:gap-3">
         <!-- Like / Heart Button (Placed where shuffle used to be) -->
@@ -741,33 +868,43 @@
         </button>
       </div>
 
-      <!-- Scrubber Row -->
-      <div class="flex items-center gap-2.5 w-full">
-        <span class="text-xs text-neutral-500 font-mono w-9 text-right flex-shrink-0">
-          {formatTime(player.currentTime)}
-        </span>
-        <div class="flex-1 flex flex-col justify-center">
-          <WaveProgressBar
-            height={20}
-            amplitude={2.5}
-            wavelength={20}
-            thumbRadius={4}
-            active={!isMobilePlayer}
-          />
+      <!-- Scrubber Row (Classic uses WaveProgressBar; Experimental uses clean timestamps over full-capsule water fill) -->
+      {#if isExperimental}
+        {@const displaySec = desktopScrubRatio !== null && player.duration > 0 ? desktopScrubRatio * player.duration : desktopHoverRatio !== null && player.duration > 0 ? desktopHoverRatio * player.duration : player.currentTime}
+        <div class="flex items-center justify-center gap-2 text-[11px] font-mono tabular-nums pointer-events-none select-none {desktopHoverRatio !== null || isDesktopScrubbing ? 'text-neutral-200' : 'text-neutral-400/85'} transition-colors [text-shadow:0_1px_2px_rgba(0,0,0,0.85)]">
+          <span>{formatTime(displaySec)}</span>
+          <span class="text-neutral-500">/</span>
+          <span>{formatTime(player.duration)}</span>
         </div>
-        <span class="text-xs text-neutral-500 font-mono w-9 text-left flex-shrink-0">
-          {formatTime(player.duration)}
-        </span>
-      </div>
+      {:else}
+        <div class="flex items-center gap-2.5 w-full">
+          <span class="text-xs text-neutral-500 font-mono w-9 text-right flex-shrink-0">
+            {formatTime(player.currentTime)}
+          </span>
+          <div class="flex-1 flex flex-col justify-center">
+            <WaveProgressBar
+              height={20}
+              amplitude={2.5}
+              wavelength={20}
+              thumbRadius={4}
+              active={!isMobilePlayer}
+            />
+          </div>
+          <span class="text-xs text-neutral-500 font-mono w-9 text-left flex-shrink-0">
+            {formatTime(player.duration)}
+          </span>
+        </div>
+      {/if}
     </div>
 
     <!-- Right Section: Playlist, Download/Saved, Like, Mute & Volume Controls -->
-    <div class="flex items-center justify-end gap-2 sm:gap-3 w-60 sm:w-72 flex-shrink-0 text-neutral-400 relative">
+    <div class="relative z-10 flex items-center justify-end gap-2 sm:gap-3 w-60 sm:w-72 flex-shrink-0 text-neutral-400">
       <!-- Playlist Popover -->
       {#if showPlaylistMenu}
         <div
           bind:this={playlistPopupEl}
-          class="absolute bottom-14 right-20 sm:right-28 w-60 bg-[#0e0e11] border border-white/10 rounded-2xl shadow-2xl p-3 z-50 flex flex-col gap-2.5 backdrop-blur-xl"
+          data-no-scrub="true"
+          class="absolute bottom-14 right-20 sm:right-28 w-60 bg-[#0e0e14]/95 rounded-2xl shadow-[0_20px_54px_rgba(0,0,0,0.9)] p-3 z-50 flex flex-col gap-2.5 backdrop-blur-2xl"
         >
           <!-- Header: Clean Plus on Top Left (No Container), Title "Playlists", No Cross Button -->
           <div class="flex items-center gap-2 px-1">
@@ -800,7 +937,7 @@
                   if (e.key === 'Escape') showCreateInput = false;
                 }}
                 placeholder="Playlist name..."
-                class="w-full bg-white/[0.06] border border-white/10 rounded-lg px-2.5 py-1 text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-accent"
+                class="w-full bg-white/[0.06] focus:bg-white/[0.1] rounded-lg px-2.5 py-1 text-xs text-white placeholder-neutral-500 focus:outline-none transition-colors"
               />
             </div>
           {/if}

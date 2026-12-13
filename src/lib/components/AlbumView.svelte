@@ -167,9 +167,9 @@
       type="button"
       onclick={handleToggleSaveAlbum}
       disabled={displayTracks.length === 0}
-      class="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-all cursor-pointer active:scale-95 disabled:opacity-40 border {isSaved
-        ? 'bg-accent text-accent-contrast border-accent shadow-[0_0_16px_rgba(var(--accent-rgb),0.25)]'
-        : 'bg-white/[0.06] text-neutral-200 border-white/10 hover:bg-white/[0.12]'}"
+      class="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-all cursor-pointer active:scale-95 disabled:opacity-40 {isSaved
+        ? 'bg-accent text-accent-contrast shadow-[0_0_16px_rgba(var(--accent-rgb),0.25)]'
+        : 'bg-white/[0.06] text-neutral-200 hover:bg-white/[0.12]'}"
       title={isSaved ? 'Remove album from library' : 'Save album to library'}
     >
       <svg class="w-3.5 h-3.5 {isSaved ? 'fill-current' : 'stroke-current fill-none'}" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -181,7 +181,7 @@
 
   <!-- Album Header -->
   <div class="flex flex-col sm:flex-row sm:items-end gap-5 sm:gap-7 pb-1">
-    <div class="w-36 h-36 sm:w-48 sm:h-48 rounded-2xl overflow-hidden bg-[#121216] border border-white/10 shadow-[0_20px_54px_rgba(0,0,0,0.85)] flex-shrink-0">
+    <div class="w-36 h-36 sm:w-48 sm:h-48 rounded-2xl overflow-hidden bg-[#121216] shadow-[0_20px_54px_rgba(0,0,0,0.85)] flex-shrink-0">
       <TrackImage src={displayThumb} alt={displayTitle} highQuality eager class="w-full h-full object-cover" />
     </div>
 
@@ -243,14 +243,14 @@
           </button>
 
           {#if isAllCached}
-            <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-accent/10 border border-accent/25 text-accent text-xs font-mono">
+            <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-accent/15 text-accent text-xs font-mono">
               <svg class="w-3.5 h-3.5 stroke-current fill-none" viewBox="0 0 24 24" stroke-width="2.5">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M20 6 9 17l-5-5"/>
               </svg>
               <span>Cached</span>
             </div>
           {:else if isCachingAll}
-            <div class="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.08] border border-white/15 text-white text-xs font-mono animate-pulse">
+            <div class="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.08] text-white text-xs font-mono animate-pulse">
               <div class="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
               <span>({cachingProgress.current}/{cachingProgress.total})</span>
             </div>
@@ -318,7 +318,7 @@
 
     <!-- Other Versions -->
     {#if detail?.other_versions && detail.other_versions.length > 0}
-      <section class="flex flex-col gap-3 pt-4 border-t border-white/[0.06]">
+      <section class="flex flex-col gap-3 pt-4">
         <h2 class="text-base font-bold text-white tracking-tight">Other Versions</h2>
         <div class="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar">
           {#each detail.other_versions as ver (ver.browse_id)}
@@ -327,7 +327,7 @@
               onclick={() => navigationStore.openAlbum(ver.browse_id, { title: ver.title, artist: ver.artist, thumb: ver.thumb })}
               class="w-36 sm:w-40 flex-shrink-0 flex flex-col gap-2 text-left overflow-hidden group cursor-pointer active:scale-[0.98] transition-transform"
             >
-              <div class="w-full aspect-square rounded-2xl overflow-hidden bg-[#121216] border border-white/[0.06] shadow-lg flex-shrink-0">
+              <div class="w-full aspect-square rounded-2xl overflow-hidden bg-[#121216] shadow-lg flex-shrink-0">
                 <TrackImage src={ver.thumb} alt={ver.title} class="w-full h-full object-cover" />
               </div>
               <div class="w-full min-w-0 px-0.5 overflow-hidden">

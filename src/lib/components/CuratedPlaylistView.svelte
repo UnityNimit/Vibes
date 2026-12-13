@@ -200,9 +200,9 @@
       type="button"
       onclick={handleSaveToLibrary}
       disabled={!detail || isSaving || isAlreadySaved}
-      class="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-all cursor-pointer active:scale-95 disabled:opacity-60 border {isAlreadySaved
-        ? 'bg-accent text-accent-contrast border-accent'
-        : 'bg-white/[0.06] text-neutral-200 border-white/10 hover:bg-white/[0.12]'}"
+      class="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-all cursor-pointer active:scale-95 disabled:opacity-60 {isAlreadySaved
+        ? 'bg-accent text-accent-contrast'
+        : 'bg-white/[0.06] text-neutral-200 hover:bg-white/[0.12]'}"
     >
       <svg class="w-3.5 h-3.5 stroke-current fill-none" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         {#if isAlreadySaved}
@@ -217,7 +217,7 @@
 
   <!-- Header -->
   <div class="flex flex-col sm:flex-row sm:items-end gap-5 sm:gap-7 pb-1">
-    <div class="w-36 h-36 sm:w-48 sm:h-48 rounded-2xl overflow-hidden bg-[#121216] border border-white/10 shadow-[0_20px_54px_rgba(0,0,0,0.85)] flex-shrink-0">
+    <div class="w-36 h-36 sm:w-48 sm:h-48 rounded-2xl overflow-hidden bg-[#121216] shadow-[0_20px_54px_rgba(0,0,0,0.85)] flex-shrink-0">
       <TrackImage src={displayThumb} alt={displayTitle} highQuality eager class="w-full h-full object-cover" />
     </div>
 
@@ -269,14 +269,14 @@
           </button>
 
           {#if isAllCached}
-            <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-accent/10 border border-accent/25 text-accent text-xs font-mono">
+            <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-accent/15 text-accent text-xs font-mono">
               <svg class="w-3.5 h-3.5 stroke-current fill-none" viewBox="0 0 24 24" stroke-width="2.5">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M20 6 9 17l-5-5"/>
               </svg>
               <span>Cached</span>
             </div>
           {:else if isCachingAll}
-            <div class="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.08] border border-white/15 text-white text-xs font-mono animate-pulse">
+            <div class="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.08] text-white text-xs font-mono animate-pulse">
               <div class="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
               <span>({cachingProgress.current}/{cachingProgress.total})</span>
             </div>

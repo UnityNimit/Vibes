@@ -146,7 +146,7 @@
     data-tauri-drag-region={!isMobileView ? true : undefined}
     onmousedown={handleTopDragMouseDown}
     ondblclick={handleTopDragDblClick}
-    class="sticky top-0 z-30 w-full -mb-[calc(3.5rem+env(safe-area-inset-top,0px))] sm:-mb-16 border-b border-transparent transition-[backdrop-filter] duration-150 cursor-default"
+    class="sticky top-0 z-30 w-full -mb-[calc(3.5rem+env(safe-area-inset-top,0px))] sm:-mb-16 transition-[backdrop-filter] duration-150 cursor-default"
     style="padding-top: {isMobileView ? 'env(safe-area-inset-top, 0px)' : '0px'};"
   >
     <div class="h-14 sm:h-16 px-4 sm:px-6 md:px-8 {isMobileView ? '' : 'pr-40'} flex items-center justify-between gap-3">
@@ -154,7 +154,7 @@
         type="button"
         data-tauri-drag-region="false"
         onclick={() => navigationStore.popDetail()}
-        class="flex items-center gap-1.5 h-9 pl-2.5 pr-3.5 rounded-full text-xs font-medium text-neutral-100 hover:text-white bg-black/45 hover:bg-black/65 backdrop-blur-xl border border-white/[0.14] shadow-[0_6px_20px_rgba(0,0,0,0.45)] transition-all cursor-pointer active:scale-95 flex-shrink-0"
+        class="flex items-center gap-1.5 h-9 pl-2.5 pr-3.5 rounded-full text-xs font-medium text-neutral-100 hover:text-white bg-black/50 hover:bg-black/68 backdrop-blur-xl shadow-[0_6px_20px_rgba(0,0,0,0.45)] transition-all cursor-pointer active:scale-95 flex-shrink-0"
       >
         <BackIcon size={17} strokeWidth={2.1} />
         <span>Back</span>
@@ -173,9 +173,9 @@
         type="button"
         data-tauri-drag-region="false"
         onclick={handleTogglePin}
-        class="flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-medium transition-all cursor-pointer active:scale-95 border flex-shrink-0 shadow-[0_6px_20px_rgba(0,0,0,0.4)] {isPinned
-          ? 'bg-accent text-accent-contrast border-accent shadow-[0_0_20px_var(--accent-glow)]'
-          : 'bg-black/45 text-neutral-100 border-white/[0.14] hover:bg-black/65 backdrop-blur-xl'}"
+        class="flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-medium transition-all cursor-pointer active:scale-95 flex-shrink-0 shadow-[0_6px_20px_rgba(0,0,0,0.4)] {isPinned
+          ? 'bg-accent text-accent-contrast shadow-[0_0_20px_var(--accent-glow)]'
+          : 'bg-black/50 text-neutral-100 hover:bg-black/68 backdrop-blur-xl'}"
         title={isPinned ? 'Unpin artist from library' : 'Pin artist to library'}
       >
         <svg class="w-3.5 h-3.5 {isPinned ? 'fill-current' : 'stroke-current fill-none'}" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -221,13 +221,13 @@
 
     <!-- Foreground Hero Portrait + Editorial Typography -->
     <div class="relative z-10 flex flex-col sm:flex-row sm:items-end gap-5 sm:gap-7">
-      <div class="w-28 h-28 sm:w-40 sm:h-40 rounded-full overflow-hidden bg-[#111115] ring-1 ring-white/20 shadow-[0_24px_60px_rgba(0,0,0,0.9)] flex-shrink-0 flex items-center justify-center relative">
+      <div class="w-28 h-28 sm:w-40 sm:h-40 rounded-full overflow-hidden bg-[#111115] shadow-[0_24px_60px_rgba(0,0,0,0.9)] flex-shrink-0 flex items-center justify-center relative">
         <TrackImage src={displayThumb} alt={displayName} highQuality eager class="w-full h-full object-cover" />
       </div>
 
       <div class="flex flex-col gap-2.5 min-w-0 flex-1">
         <div class="flex items-center gap-2 flex-wrap">
-          <span class="text-[10px] font-mono tracking-widest uppercase px-2.5 py-0.5 rounded-full bg-white/[0.1] backdrop-blur-md text-neutral-100 border border-white/[0.14]">
+          <span class="text-[10px] font-mono tracking-widest uppercase px-2.5 py-0.5 rounded-full bg-white/[0.1] backdrop-blur-md text-neutral-100">
             Artist
           </span>
           {#if detail?.monthly_listeners}
@@ -257,7 +257,7 @@
             <button
               type="button"
               onclick={shuffleTopSongs}
-              class="p-2.5 rounded-full bg-white/[0.1] hover:bg-white/[0.18] backdrop-blur-md border border-white/[0.12] text-neutral-100 hover:text-white transition-all cursor-pointer active:scale-95"
+              class="p-2.5 rounded-full bg-white/[0.12] hover:bg-white/[0.2] backdrop-blur-md text-neutral-100 hover:text-white transition-all cursor-pointer active:scale-95"
               title="Shuffle top songs"
               aria-label="Shuffle top songs"
             >
@@ -378,7 +378,7 @@
               onclick={() => navigationStore.openAlbum(alb.browse_id, { title: alb.title, artist: alb.artist, thumb: alb.thumb })}
               class="w-36 sm:w-44 flex-shrink-0 flex flex-col gap-2 text-left overflow-hidden group cursor-pointer active:scale-[0.98] transition-transform"
             >
-              <div class="w-full aspect-square rounded-2xl overflow-hidden bg-[#121216] border border-white/[0.06] relative shadow-lg flex-shrink-0">
+              <div class="w-full aspect-square rounded-2xl overflow-hidden bg-[#121216] relative shadow-lg flex-shrink-0">
                 <TrackImage src={alb.thumb} alt={alb.title} class="w-full h-full object-cover" />
               </div>
               <div class="w-full min-w-0 px-0.5 overflow-hidden">
@@ -404,7 +404,7 @@
               onclick={() => navigationStore.openAlbum(alb.browse_id, { title: alb.title, artist: alb.artist, thumb: alb.thumb })}
               class="w-36 sm:w-44 flex-shrink-0 flex flex-col gap-2 text-left overflow-hidden group cursor-pointer active:scale-[0.98] transition-transform"
             >
-              <div class="w-full aspect-square rounded-2xl overflow-hidden bg-[#121216] border border-white/[0.06] relative shadow-lg flex-shrink-0">
+              <div class="w-full aspect-square rounded-2xl overflow-hidden bg-[#121216] relative shadow-lg flex-shrink-0">
                 <TrackImage src={alb.thumb} alt={alb.title} class="w-full h-full object-cover" />
               </div>
               <div class="w-full min-w-0 px-0.5 overflow-hidden">
@@ -430,7 +430,7 @@
               onclick={() => navigationStore.openCuratedPlaylist(pl.browse_id, { title: pl.title, thumb: pl.thumb })}
               class="w-36 sm:w-44 flex-shrink-0 flex flex-col gap-2 text-left overflow-hidden group cursor-pointer active:scale-[0.98] transition-transform"
             >
-              <div class="w-full aspect-square rounded-2xl overflow-hidden bg-[#121216] border border-white/[0.06] relative shadow-lg flex-shrink-0">
+              <div class="w-full aspect-square rounded-2xl overflow-hidden bg-[#121216] relative shadow-lg flex-shrink-0">
                 <TrackImage src={pl.thumb} alt={pl.title} class="w-full h-full object-cover" />
               </div>
               <div class="w-full min-w-0 px-0.5 overflow-hidden">
@@ -454,7 +454,7 @@
               onclick={() => navigationStore.openArtist(art.browse_id, { name: art.name, thumb: art.thumb })}
               class="w-28 sm:w-36 flex-shrink-0 flex flex-col items-center text-center gap-2 overflow-hidden group cursor-pointer active:scale-[0.97] transition-transform"
             >
-              <div class="w-24 h-24 sm:w-32 sm:h-32 rounded-full overflow-hidden bg-[#121216] border border-white/[0.08] shadow-lg flex items-center justify-center flex-shrink-0">
+              <div class="w-24 h-24 sm:w-32 sm:h-32 rounded-full overflow-hidden bg-[#121216] shadow-lg flex items-center justify-center flex-shrink-0">
                 <TrackImage src={art.thumb} alt={art.name} class="w-full h-full object-cover" />
               </div>
               <div class="w-full min-w-0 px-1 overflow-hidden">
@@ -471,7 +471,7 @@
 
     <!-- About Bio -->
     {#if detail.description}
-      <section class="flex flex-col gap-2.5 p-4 rounded-2xl bg-white/[0.03] border border-white/[0.07]">
+      <section class="flex flex-col gap-2.5 p-4 rounded-2xl bg-white/[0.04]">
         <h2 class="text-sm font-bold text-neutral-200 tracking-tight">About</h2>
         <p class="text-xs sm:text-sm text-neutral-400 leading-relaxed {showFullBio ? '' : 'line-clamp-3'}">
           {detail.description}

@@ -855,7 +855,7 @@
       <!-- Playlist Header / Banner -->
       <div class="flex flex-col sm:flex-row items-start sm:items-end gap-5">
         <!-- Cover Art or Smart System Cover -->
-        <div class="w-36 h-36 sm:w-44 sm:h-44 rounded-2xl bg-neutral-900 overflow-hidden flex-shrink-0 shadow-2xl relative border border-white/5">
+        <div class="w-36 h-36 sm:w-44 sm:h-44 rounded-2xl bg-neutral-900 overflow-hidden flex-shrink-0 shadow-2xl relative">
           {#if activeDetail.kind === 'liked'}
             <div class="w-full h-full bg-gradient-to-br from-neutral-900 via-[#151019] to-black flex items-center justify-center relative">
               <div class="absolute inset-0 bg-[radial-gradient(circle_at_center,var(--accent-muted),transparent_70%)] opacity-70"></div>
@@ -900,7 +900,7 @@
                   onpaste={(e) => { const el = e.currentTarget as HTMLInputElement; playlistStore.notifyIfOversizedPaste(e, renameValue.length, (el.selectionEnd ?? 0) - (el.selectionStart ?? 0)); }}
                   onblur={() => submitRename(true)}
                   onkeydown={(e) => { if (e.key === 'Escape') isRenaming = false; }}
-                  class="bg-white/10 border border-white/20 rounded-lg px-3 py-1 text-xl sm:text-2xl font-medium text-white focus:outline-none focus:border-accent max-w-md w-full"
+                  class="bg-white/10 focus:bg-white/[0.14] rounded-lg px-3 py-1 text-xl sm:text-2xl font-medium text-white focus:outline-none max-w-md w-full transition-colors"
                 />
               </form>
             {:else if activeDetail.kind === 'playlist'}
@@ -960,14 +960,14 @@
               {#if activeDetail.kind !== 'saved'}
                 <!-- 1-Click "Cache All / Download All" Offline Button -->
                 {#if isAllCached}
-                  <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-accent/10 border border-accent/25 text-accent text-xs font-mono select-none" title="All tracks are downloaded offline">
+                  <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-accent/10 text-accent text-xs font-mono select-none" title="All tracks are downloaded offline">
                     <svg class="w-3.5 h-3.5 stroke-current fill-none" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                       <path d="M20 6 9 17l-5-5"/>
                     </svg>
                     <span>Cached</span>
                   </div>
                 {:else if isCachingAll}
-                  <div class="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.08] border border-white/15 text-white text-xs font-mono select-none animate-pulse">
+                  <div class="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.08] text-white text-xs font-mono select-none animate-pulse">
                     <svg class="w-3.5 h-3.5 animate-spin" viewBox="0 0 24 24" fill="none">
                       <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
                       <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
@@ -1004,7 +1004,7 @@
           <input
             bind:value={filterQuery}
             placeholder="Search in playlist..."
-            class="w-full bg-white/[0.05] hover:bg-white/[0.08] focus:bg-white/[0.08] border border-white/10 focus:border-white/25 rounded-xl pl-9 pr-8 py-1.5 text-xs text-white placeholder-neutral-500 focus:outline-none transition-colors font-sans"
+            class="w-full bg-white/[0.05] hover:bg-white/[0.08] focus:bg-white/[0.1] rounded-xl pl-9 pr-8 py-1.5 text-xs text-white placeholder-neutral-500 focus:outline-none transition-colors font-sans"
           />
           {#if filterQuery}
             <button
@@ -1192,7 +1192,7 @@
           <!-- Import Playlist Button -->
           <button
             onclick={openImportModal}
-            class="text-xs font-mono text-neutral-400 hover:text-white transition-colors cursor-pointer flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/5 active:scale-95"
+            class="text-xs font-mono text-neutral-400 hover:text-white transition-colors cursor-pointer flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] active:scale-95"
             title="Import YouTube or Spotify playlist link"
           >
             <svg class="w-3.5 h-3.5 stroke-current fill-none" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1206,7 +1206,7 @@
           {#if !isCreating}
             <button
               onclick={startCreate}
-              class="text-xs font-mono text-neutral-400 hover:text-white transition-colors cursor-pointer flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/5 active:scale-95"
+              class="text-xs font-mono text-neutral-400 hover:text-white transition-colors cursor-pointer flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] active:scale-95"
             >
               <span>+</span>
               <span>NEW PLAYLIST</span>
@@ -1220,7 +1220,7 @@
     {#if isCreating}
       <form
         onsubmit={(e) => { e.preventDefault(); submitCreate(); }}
-        class="flex items-center gap-2 p-2.5 sm:p-3 bg-[#121218] border border-white/10 rounded-xl max-w-md w-full"
+        class="flex items-center gap-2 p-2.5 sm:p-3 bg-[#121218] rounded-xl max-w-md w-full"
       >
         <input
           bind:this={createInputEl}
@@ -1466,7 +1466,7 @@
             onkeydown={(e) => { if (e.key === 'Enter') openSystemPlaylist('liked'); }}
             class="flex flex-col gap-2 p-2.5 rounded-2xl hover:bg-white/[0.04] active:scale-[0.98] transition-all cursor-pointer group relative"
           >
-            <div class="aspect-square rounded-xl bg-gradient-to-br from-neutral-900 via-[#151019] to-black overflow-hidden relative border border-white/5 shadow-md flex items-center justify-center">
+            <div class="aspect-square rounded-xl bg-gradient-to-br from-neutral-900 via-[#151019] to-black overflow-hidden relative shadow-md flex items-center justify-center">
               <div class="absolute inset-0 bg-[radial-gradient(circle_at_center,var(--accent-muted),transparent_72%)] opacity-60"></div>
               <div class="text-accent relative z-10">
                 <HeartIcon isLiked={true} size={36} strokeWidth={1.8} />
@@ -1509,7 +1509,7 @@
             onkeydown={(e) => { if (e.key === 'Enter') openSystemPlaylist('saved'); }}
             class="flex flex-col gap-2 p-2.5 rounded-2xl hover:bg-white/[0.04] active:scale-[0.98] transition-all cursor-pointer group relative"
           >
-            <div class="aspect-square rounded-xl bg-gradient-to-br from-neutral-900 via-[#101518] to-black overflow-hidden relative border border-white/5 shadow-md flex items-center justify-center">
+            <div class="aspect-square rounded-xl bg-gradient-to-br from-neutral-900 via-[#101518] to-black overflow-hidden relative shadow-md flex items-center justify-center">
               <div class="absolute inset-0 bg-[radial-gradient(circle_at_center,var(--accent-subtle),transparent_72%)]"></div>
               <svg class="w-9 h-9 text-accent relative z-10" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4" />
@@ -1581,7 +1581,7 @@
             class="flex flex-col gap-2 p-2.5 rounded-2xl hover:bg-white/[0.04] transition-colors cursor-pointer group virtual-carousel-card relative"
           >
             <!-- Card Cover Art -->
-            <div class="aspect-square rounded-xl bg-neutral-900 overflow-hidden relative border border-white/5 shadow-md">
+            <div class="aspect-square rounded-xl bg-neutral-900 overflow-hidden relative shadow-md">
               {#if isAlbum && (pl.cover_thumb || pl.songs.length > 0)}
                 <TrackImage
                   src={pl.cover_thumb || pl.songs[0].thumb}
@@ -1606,7 +1606,7 @@
               {/if}
 
               {#if isAlbum}
-                <span class="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/75 backdrop-blur-md text-[9px] font-mono uppercase tracking-wider text-neutral-200 border border-white/10">
+                <span class="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/75 backdrop-blur-md text-[9px] font-mono uppercase tracking-wider text-neutral-200">
                   Album
                 </span>
               {/if}
@@ -1667,7 +1667,7 @@
 
     <!-- Pinned Artists Shelf -->
     {#if artistStore.pinnedArtists.length > 0}
-      <section class="flex flex-col gap-3 {useExpMobile ? 'pt-2' : 'pt-4 border-t border-white/[0.06]'}">
+      <section class="flex flex-col gap-3 {useExpMobile ? 'pt-2' : 'pt-4'}">
         <div class="flex items-center justify-between">
           <h2 class="text-sm sm:text-base font-semibold text-white tracking-tight">Pinned Artists</h2>
           <span class="text-[11px] font-mono text-neutral-500">{artistStore.pinnedArtists.length}</span>
@@ -1679,14 +1679,14 @@
                 type="button"
                 onpointerenter={() => navigationStore.prefetchArtist(artist.browse_id)}
                 onclick={() => navigationStore.openArtist(artist.browse_id, { name: artist.name, thumb: artist.thumb })}
-                class="{useExpMobile ? 'w-16 h-16' : 'w-20 h-20 sm:w-24 sm:h-24'} rounded-full overflow-hidden bg-[#121216] border border-white/10 group-hover:border-accent/50 shadow-lg flex items-center justify-center cursor-pointer active:scale-95 transition-all flex-shrink-0"
+                class="{useExpMobile ? 'w-16 h-16' : 'w-20 h-20 sm:w-24 sm:h-24'} rounded-full overflow-hidden bg-[#121216] group-hover:scale-[1.03] shadow-lg flex items-center justify-center cursor-pointer active:scale-95 transition-all flex-shrink-0"
               >
                 <TrackImage src={artist.thumb} alt={artist.name} class="w-full h-full object-cover" />
               </button>
               <button
                 type="button"
                 onclick={(e) => { e.stopPropagation(); void artistStore.togglePin(artist); }}
-                class="w-5 h-5 rounded-full bg-black/80 border border-white/15 text-neutral-400 hover:text-white opacity-0 group-hover:opacity-100 flex items-center justify-center absolute top-0.5 right-1.5 transition-opacity cursor-pointer text-[10px]"
+                class="w-5 h-5 rounded-full bg-black/80 text-neutral-400 hover:text-white opacity-0 group-hover:opacity-100 flex items-center justify-center absolute top-0.5 right-1.5 transition-opacity cursor-pointer text-[10px]"
                 title="Unpin artist"
                 aria-label="Unpin artist"
               >
@@ -1708,7 +1708,7 @@
     {/if}
 
     <!-- Dedicated Section: Curated & Mood Playlists (Spotify-Style Whole Colored Pills + Infinite Shelves) -->
-    <section class="flex flex-col gap-4 {useExpMobile ? 'pt-1' : 'pt-5 border-t border-white/[0.06]'}">
+    <section class="flex flex-col gap-4 {useExpMobile ? 'pt-1' : 'pt-5'}">
       {#if !useExpMobile}
         <div class="flex items-center justify-between gap-2">
           <div class="flex flex-col">
@@ -1758,9 +1758,9 @@
               onclick={() => loadCuratedPlaylists(mood.params)}
               style="background-color: {pillBg}; color: {pillText};"
               class="px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all cursor-pointer active:scale-95 {isSelected
-                ? 'ring-2 ring-white ring-offset-2 ring-offset-black shadow-lg scale-[1.03]'
+                ? 'shadow-[0_0_20px_rgba(255,255,255,0.28)] scale-[1.04]'
                 : selectedMoodParams !== ''
-                  ? 'opacity-75 hover:opacity-100'
+                  ? 'opacity-70 hover:opacity-100'
                   : 'opacity-95 hover:opacity-100 shadow-sm'}"
             >
               {mood.title}
@@ -1790,7 +1790,7 @@
                     onclick={() => navigationStore.openCuratedPlaylist(cpl.browse_id, { title: cpl.title, thumb: cpl.thumb })}
                     class="{useExpMobile ? 'w-36 flex-shrink-0 flex flex-col gap-2 text-left overflow-hidden group cursor-pointer active:scale-[0.97] transition-transform' : 'w-36 sm:w-44 flex-shrink-0 flex flex-col gap-2 p-2 rounded-2xl hover:bg-white/[0.04] active:scale-[0.98] transition-all text-left overflow-hidden group cursor-pointer'}"
                   >
-                    <div class="w-full aspect-square {useExpMobile ? 'rounded-lg' : 'rounded-xl'} overflow-hidden bg-[#121216] border border-white/5 shadow-md relative flex-shrink-0">
+                    <div class="w-full aspect-square {useExpMobile ? 'rounded-lg' : 'rounded-xl'} overflow-hidden bg-[#121216] shadow-md relative flex-shrink-0">
                       <TrackImage src={cpl.thumb} alt={cpl.title} class="w-full h-full object-cover" />
                       {#if !useExpMobile}
                         <div class="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
@@ -1843,14 +1843,14 @@
     role="presentation"
   >
     <div
-      class="fixed z-50 w-52 bg-neutral-900/95 border border-white/10 rounded-2xl p-1.5 shadow-2xl backdrop-blur-xl flex flex-col gap-0.5 text-xs select-none anim-menu-pop font-sans"
+      class="fixed z-50 w-52 bg-neutral-900/95 rounded-2xl p-1.5 shadow-2xl backdrop-blur-xl flex flex-col gap-0.5 text-xs select-none anim-menu-pop font-sans"
       style="left: {contextMenuPos.x}px; top: {contextMenuPos.y}px;"
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => e.stopPropagation()}
       role="menu"
       tabindex="-1"
     >
-      <div class="px-3 py-2 border-b border-white/[0.08] mb-1">
+      <div class="px-3 py-2 mb-1">
         <p class="font-medium text-white truncate">{contextPlaylist.name}</p>
         <p class="text-[10px] text-neutral-500 font-mono">{contextPlaylist.songs.length} {contextPlaylist.songs.length === 1 ? 'track' : 'tracks'}</p>
       </div>
@@ -1891,8 +1891,6 @@
           </svg>
           <span>Download All</span>
         </button>
-
-        <div class="h-px bg-white/[0.06] my-0.5"></div>
       {/if}
 
       <button
@@ -1929,14 +1927,14 @@
     role="presentation"
   >
     <div
-      class="w-full max-w-md bg-neutral-950 border border-white/10 rounded-2xl p-5 sm:p-6 shadow-2xl flex flex-col gap-4 text-white font-sans anim-modal-scale"
+      class="w-full max-w-md bg-neutral-950 rounded-2xl p-5 sm:p-6 shadow-2xl flex flex-col gap-4 text-white font-sans anim-modal-scale"
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => e.stopPropagation()}
       role="dialog"
       aria-modal="true"
       tabindex="-1"
     >
-      <div class="flex items-center justify-between pb-2 border-b border-white/[0.08]">
+      <div class="flex items-center justify-between pb-1">
         <div class="flex items-center gap-2.5">
           <div class="w-8 h-8 rounded-lg bg-accent/15 text-accent flex items-center justify-center">
             <svg class="w-4 h-4 stroke-current fill-none" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1971,12 +1969,12 @@
             bind:value={importUrl}
             disabled={isImporting}
             placeholder="https://open.spotify.com/playlist/... or youtube.com/playlist?list=..."
-            class="w-full bg-white/[0.06] border border-white/15 focus:border-accent rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-neutral-500 focus:outline-none transition-colors font-sans disabled:opacity-50"
+            class="w-full bg-white/[0.06] focus:bg-white/[0.1] rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-neutral-500 focus:outline-none transition-colors font-sans disabled:opacity-50"
           />
         </div>
 
         {#if importError}
-          <div class="p-2.5 rounded-xl bg-red-500/10 border border-red-500/20 text-xs text-red-400 leading-normal">
+          <div class="p-2.5 rounded-xl bg-red-500/10 text-xs text-red-400 leading-normal">
             {importError}
           </div>
         {/if}

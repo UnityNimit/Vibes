@@ -24,7 +24,7 @@
 {#if variant === 'search_all'}
   <div class="flex flex-col gap-6 w-full pt-1 select-none" aria-busy="true" aria-label="Loading search results">
     <!-- Ghost Top Result Hero Card -->
-    <div class="flex items-center gap-4 p-3.5 sm:p-4 rounded-2xl bg-[#101015]/80 border border-white/[0.06] max-w-xl">
+    <div class="flex items-center gap-4 p-3.5 sm:p-4 rounded-2xl bg-[#101015]/80 max-w-xl">
       <div class="w-16 h-16 sm:w-20 sm:h-20 rounded-xl vibes-ghost flex-shrink-0"></div>
       <div class="flex flex-col flex-1 gap-2 min-w-0">
         <div class="w-24 h-2.5 rounded-full vibes-ghost"></div>
@@ -170,7 +170,7 @@
     <!-- Ghost Stats Strip -->
     <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
       {#each Array(4) as _, idx}
-        <div class="p-3.5 rounded-2xl bg-white/[0.03] border border-white/[0.06] flex flex-col gap-2" style="opacity: {1 - idx * 0.08}">
+        <div class="p-3.5 rounded-2xl bg-white/[0.03] flex flex-col gap-2" style="opacity: {1 - idx * 0.08}">
           <div class="w-16 h-2.5 rounded vibes-ghost"></div>
           <div class="w-14 h-5 rounded-md vibes-ghost"></div>
         </div>

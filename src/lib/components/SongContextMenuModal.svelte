@@ -93,7 +93,7 @@
       onclick={() => songContextMenuStore.close()}
     >
       <div
-        class="w-full max-w-md bg-[#121216] border-t border-white/10 rounded-t-3xl p-5 pb-8 flex flex-col gap-4 max-h-[80vh] shadow-[0_-16px_48px_rgba(0,0,0,0.95)] anim-slide-up"
+        class="w-full max-w-md bg-[#121216] rounded-t-3xl p-5 pb-8 flex flex-col gap-4 max-h-[80vh] shadow-[0_-16px_48px_rgba(0,0,0,0.95)] anim-slide-up"
         style="padding-bottom: max(2rem, env(safe-area-inset-bottom, 2rem));"
         onclick={(e) => e.stopPropagation()}
       >
@@ -101,7 +101,7 @@
         <div class="w-10 h-1 rounded-full bg-white/20 mx-auto -mt-1 mb-0.5"></div>
 
         <!-- Song Overview Header -->
-        <div class="flex items-center gap-3.5 pb-2 border-b border-white/[0.08]">
+        <div class="flex items-center gap-3.5 pb-1">
           <div class="w-12 h-12 rounded-xl overflow-hidden bg-neutral-900 flex-shrink-0 relative shadow-md">
             <TrackImage src={song.thumb} songId={song.id} alt={song.title} class="w-full h-full object-cover" />
           </div>
@@ -203,7 +203,7 @@
               oninput={(e) => { songContextMenuStore.newPlaylistName = playlistStore.sanitizeNameInput((e.currentTarget as HTMLInputElement).value); }}
               onpaste={(e) => { const el = e.currentTarget as HTMLInputElement; playlistStore.notifyIfOversizedPaste(e, songContextMenuStore.newPlaylistName.length, (el.selectionEnd ?? 0) - (el.selectionStart ?? 0)); }}
               placeholder="Playlist name..."
-              class="flex-1 bg-white/[0.07] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-accent font-sans"
+              class="flex-1 bg-white/[0.07] focus:bg-white/[0.11] rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-neutral-500 focus:outline-none transition-colors font-sans"
             />
             <button
               type="submit"
@@ -249,7 +249,7 @@
                 </div>
 
                 <!-- Checkbox / Toggle Indicator -->
-                <div class="w-5 h-5 rounded-full flex items-center justify-center flex-shrink-0 transition-colors {inPl ? 'bg-accent text-accent-contrast' : 'border border-white/20'}">
+                <div class="w-5 h-5 rounded-full flex items-center justify-center flex-shrink-0 transition-colors {inPl ? 'bg-accent text-accent-contrast' : 'bg-white/[0.1]'}">
                   {#if inPl}
                     <svg class="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
                       <path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z" />
@@ -275,12 +275,12 @@
     >
       <div
         bind:this={menuDesktopEl}
-        class="fixed z-[90] w-72 bg-[#121216]/95 backdrop-blur-2xl border border-white/15 rounded-2xl shadow-[0_20px_60px_rgba(0,0,0,0.85)] p-3.5 flex flex-col gap-2.5 overflow-hidden anim-scale-up select-none"
+        class="fixed z-[90] w-72 bg-[#121216]/95 backdrop-blur-2xl rounded-2xl shadow-[0_20px_60px_rgba(0,0,0,0.85)] p-3.5 flex flex-col gap-2.5 overflow-hidden anim-scale-up select-none"
         style="left: {menuX}px; top: {menuY}px;"
         onclick={(e) => e.stopPropagation()}
       >
         <!-- Mini Header: Artwork + Title + Quick Actions -->
-        <div class="flex items-center gap-3 pb-2 border-b border-white/[0.08]">
+        <div class="flex items-center gap-3 pb-1">
           <div class="w-10 h-10 rounded-lg overflow-hidden bg-neutral-900 flex-shrink-0 relative shadow-sm">
             <TrackImage src={song.thumb} songId={song.id} alt={song.title} class="w-full h-full object-cover" />
           </div>
@@ -349,7 +349,7 @@
           </button>
         </div>
 
-        <div class="border-t border-white/[0.08] my-0.5"></div>
+        <div class="h-1"></div>
 
         <!-- Section Title & Create Button -->
         <div class="flex items-center justify-between w-full">
@@ -382,7 +382,7 @@
               oninput={(e) => { songContextMenuStore.newPlaylistName = playlistStore.sanitizeNameInput((e.currentTarget as HTMLInputElement).value); }}
               onpaste={(e) => { const el = e.currentTarget as HTMLInputElement; playlistStore.notifyIfOversizedPaste(e, songContextMenuStore.newPlaylistName.length, (el.selectionEnd ?? 0) - (el.selectionStart ?? 0)); }}
               placeholder="Playlist name..."
-              class="flex-1 bg-white/[0.07] border border-white/15 rounded-lg px-2.5 py-1 text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-accent font-sans"
+              class="flex-1 bg-white/[0.07] focus:bg-white/[0.11] rounded-lg px-2.5 py-1 text-xs text-white placeholder-neutral-500 focus:outline-none transition-colors font-sans"
             />
             <button
               type="submit"
