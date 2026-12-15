@@ -20,7 +20,7 @@ on:
       - 'package.json'
       - 'svelte.config.js'
       - 'vite.config.js'
-      - '.github/workflows/**'
+      - '.github/workflows/build-ios.yml'
   release:
     types: [published]
 

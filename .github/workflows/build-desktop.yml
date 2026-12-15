@@ -11,7 +11,7 @@ on:
       - 'package.json'
       - 'svelte.config.js'
       - 'vite.config.js'
-      - '.github/workflows/**'
+      - '.github/workflows/build-desktop.yml'
   release:
     types: [published]
 
