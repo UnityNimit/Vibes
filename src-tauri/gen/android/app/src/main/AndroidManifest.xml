@@ -65,6 +65,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="vibes" android:host="jam" />
+                <data android:scheme="vibes" android:host="spotify-callback" />
             </intent-filter>
         </activity>
 

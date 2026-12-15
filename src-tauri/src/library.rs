@@ -312,6 +312,81 @@ pub fn add_playlist(mut playlist: Playlist) -> Result<Playlist, String> {
     Ok(added)
 }
 
+pub fn upsert_synced_playlist(
+    mut playlist: Playlist,
+    respect_deletes: bool,
+) -> Result<Option<(Playlist, bool)>, String> {
+    if playlist.id.trim().is_empty() {
+        return Err("Synced playlist requires a deterministic id".to_string());
+    }
+    if respect_deletes {
+        let is_deleted = SYNC_META_CACHE
+            .lock()
+            .ok()
+            .map(|mut guard| {
+                if guard.is_none() {
+                    *guard = Some(load_sync_meta_unlocked());
+                }
+                guard
+                    .as_ref()
+                    .map(|m| m.deleted_playlists.contains_key(&playlist.id))
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+        if is_deleted {
+            return Ok(None);
+        }
+    }
+
+    playlist.name = clamp_imported_playlist_name(&playlist.name);
+    if playlist.kind.trim().is_empty() {
+        playlist.kind = "playlist".to_string();
+    }
+    let now = now_secs();
+    let result = with_playlists_mut(|playlists| {
+        if let Some(existing) = playlists.iter_mut().find(|p| p.id == playlist.id) {
+            let mut changed = false;
+            if existing.name != playlist.name {
+                existing.name = playlist.name.clone();
+                changed = true;
+            }
+            if existing.cover_thumb.is_none() && playlist.cover_thumb.is_some() {
+                existing.cover_thumb = playlist.cover_thumb.clone();
+                changed = true;
+            }
+            if existing.browse_id.is_none() && playlist.browse_id.is_some() {
+                existing.browse_id = playlist.browse_id.clone();
+                changed = true;
+            }
+            let mut existing_ids: std::collections::HashSet<String> =
+                existing.songs.iter().map(|s| s.id.clone()).collect();
+            for s in playlist.songs {
+                if existing_ids.insert(s.id.clone()) {
+                    existing.songs.push(s);
+                    changed = true;
+                }
+            }
+            if changed {
+                existing.updated_at = now.max(existing.updated_at.saturating_add(1));
+            }
+            Ok((Some((existing.clone(), false)), changed))
+        } else {
+            playlist.created_at = now;
+            playlist.updated_at = now;
+            playlists.insert(0, playlist.clone());
+            Ok((Some((playlist, true)), true))
+        }
+    })?;
+
+    if let Some((ref saved, _)) = result {
+        if !respect_deletes {
+            let sid = saved.id.clone();
+            with_sync_meta_mut(|meta| meta.deleted_playlists.remove(&sid).is_some());
+        }
+    }
+    Ok(result)
+}
+
 pub fn make_album_playlist_id(browse_id: &str) -> String {
     let clean: String = browse_id
         .trim()

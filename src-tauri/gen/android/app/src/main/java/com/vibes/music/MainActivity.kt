@@ -64,6 +64,25 @@ class MainActivity : TauriActivity() {
         var isActivityForeground: Boolean = false
         private var pendingJamAction: Pair<String, String>? = null
         private var pendingDeepLinkUrl: String? = null
+        private var pendingSpotifyCallbackUrl: String? = null
+
+        fun deliverSpotifyOAuthCallback(url: String) {
+            val webView = activeWebView?.get()
+            if (webView == null) {
+                pendingSpotifyCallbackUrl = url
+                return
+            }
+            val quoted = JSONObject.quote(url)
+            webView.post {
+                webView.evaluateJavascript(
+                    "(function(){ if (window.__onSpotifyOAuthCallback) { window.__onSpotifyOAuthCallback($quoted); return 'ok'; } return 'pending'; })()"
+                ) { res ->
+                    if (res == null || !res.contains("ok")) {
+                        pendingSpotifyCallbackUrl = url
+                    }
+                }
+            }
+        }
 
         fun deliverDeepLink(url: String) {
             val webView = activeWebView?.get()
@@ -307,6 +326,10 @@ class MainActivity : TauriActivity() {
             pendingDeepLinkUrl?.let { url ->
                 pendingDeepLinkUrl = null
                 mainHandler.postDelayed({ deliverDeepLink(url) }, 450)
+            }
+            pendingSpotifyCallbackUrl?.let { url ->
+                pendingSpotifyCallbackUrl = null
+                mainHandler.postDelayed({ deliverSpotifyOAuthCallback(url) }, 450)
             }
         } catch (t: Throwable) {
             android.util.Log.w("MainActivity", "onWebViewCreate settings error", t)
@@ -595,16 +618,37 @@ class MainActivity : TauriActivity() {
             }
             return raw
         }
+
+        @JavascriptInterface
+        fun openExternalUrl(url: String) {
+            (context as? MainActivity)?.runOnUiThread {
+                try {
+                    val customTabs = CustomTabsIntent.Builder().setShowTitle(true).build()
+                    customTabs.launchUrl(context, Uri.parse(url))
+                } catch (_: Throwable) {
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        })
+                    } catch (_: Throwable) {}
+                }
+            }
+        }
     }
 
     private fun handleIncomingDeepLinkIntent(incoming: Intent?) {
         val data = incoming?.data ?: return
-        if (data.scheme?.equals("vibes", ignoreCase = true) == true &&
-            data.host?.equals("jam", ignoreCase = true) == true
-        ) {
-            val url = data.toString()
-            incoming.data = null
-            deliverDeepLink(url)
+        if (data.scheme?.equals("vibes", ignoreCase = true) == true) {
+            val host = data.host ?: ""
+            if (host.equals("jam", ignoreCase = true)) {
+                val url = data.toString()
+                incoming.data = null
+                deliverDeepLink(url)
+            } else if (host.equals("spotify-callback", ignoreCase = true)) {
+                val url = data.toString()
+                incoming.data = null
+                deliverSpotifyOAuthCallback(url)
+            }
         }
     }
 
@@ -928,7 +972,8 @@ class MainActivity : TauriActivity() {
             Scope("openid"),
             Scope("email"),
             Scope("profile"),
-            Scope("https://www.googleapis.com/auth/drive.appdata")
+            Scope("https://www.googleapis.com/auth/drive.appdata"),
+            Scope("https://www.googleapis.com/auth/youtube.readonly")
         )
         val builder = AuthorizationRequest.builder().setRequestedScopes(scopes)
         if (email.isNotBlank()) {

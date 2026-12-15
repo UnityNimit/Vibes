@@ -5,6 +5,7 @@
   import { rewardsStore, BG_PATTERN_REWARDS } from '../rewardsStore.svelte';
   import { savedStore } from '../savedStore.svelte';
   import { googleAuthStore } from '../googleAuthStore.svelte';
+  import { spotifyStore } from '../spotifyStore.svelte';
   import { socialStore } from '../socialStore.svelte';
   import { navigationStore } from '../navigationStore.svelte';
   import { tasteProfile } from '../recommendation/tasteProfile.svelte';
@@ -24,7 +25,15 @@
   let avatarFailed = $state(false);
   let bgPermStatus = $state<BgPermStatus | null>(null);
   let showDiscordIdInput = $state(false);
+  let showSpotifyIdInput = $state(false);
+  let spotifyClientDraft = $state('');
   const isMobileView = isMobile();
+
+  $effect(() => {
+    if (showSpotifyIdInput && !spotifyClientDraft && spotifyStore.status.client_id) {
+      spotifyClientDraft = spotifyStore.status.client_id;
+    }
+  });
 
   function refreshBgPermissionStatus() {
     if (typeof window === 'undefined') return;
@@ -205,6 +214,130 @@
         </button>
       </div>
     {/if}
+
+    <!-- Setting Row: YouTube Auto-Import Playlists -->
+    {#if googleAuthStore.status.signed_in}
+      <div class="py-2.5 min-h-10 flex items-center justify-between gap-4 w-full">
+        <div class="flex flex-col gap-0.5 min-w-0">
+          <span class="text-sm font-medium text-white">YouTube Playlists</span>
+          <span class="text-xs truncate {googleAuthStore.youtubeNeedsReauth ? 'text-amber-400' : 'text-neutral-500'}">
+            {googleAuthStore.isImportingYouTube
+              ? 'Importing playlists from YouTube…'
+              : googleAuthStore.youtubeImportMessage || 'Auto-imports your playlists on Google login'}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onclick={() => {
+            if (googleAuthStore.youtubeNeedsReauth) {
+              void googleAuthStore.signIn();
+            } else {
+              void googleAuthStore.importYouTubePlaylists(false, false);
+            }
+          }}
+          disabled={googleAuthStore.isImportingYouTube}
+          class="h-8 px-3.5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] text-xs font-medium text-white transition-all cursor-pointer active:scale-95 shrink-0 disabled:opacity-50"
+        >
+          {#if googleAuthStore.isImportingYouTube}
+            Importing…
+          {:else if googleAuthStore.youtubeNeedsReauth}
+            Grant access
+          {:else}
+            Sync
+          {/if}
+        </button>
+      </div>
+    {/if}
+
+    <!-- Setting Row: Spotify Account Auto-Import -->
+    <div class="py-2.5 flex flex-col gap-2 w-full">
+      <div class="min-h-10 flex items-center justify-between gap-4 w-full">
+        <div class="flex flex-col gap-0.5 min-w-0">
+          <span class="text-sm font-medium text-white">Spotify Auto-Import</span>
+          <span class="text-xs truncate {spotifyStore.lastError ? 'text-amber-400' : 'text-neutral-500'}">
+            {#if spotifyStore.isImporting}
+              Importing playlists & liked songs…
+            {:else if spotifyStore.status.signed_in}
+              {spotifyStore.status.user_name || 'Connected'} · {spotifyStore.lastMessage || 'Synced'}
+            {:else}
+              {spotifyStore.lastError || (spotifyStore.status.is_configured ? 'Auto-import playlists & liked songs on login' : 'Tap Setup to add your Spotify Client ID')}
+            {/if}
+          </span>
+        </div>
+
+        <div class="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onclick={() => (showSpotifyIdInput = !showSpotifyIdInput)}
+            class="h-7 px-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.11] text-[11px] font-medium text-neutral-300 hover:text-white transition-colors cursor-pointer"
+          >
+            {showSpotifyIdInput ? 'Done' : 'Setup'}
+          </button>
+
+          {#if spotifyStore.status.signed_in}
+            <button
+              type="button"
+              onclick={() => void spotifyStore.importPlaylists(false, false)}
+              disabled={spotifyStore.isImporting}
+              class="h-8 px-3 rounded-full bg-[#1DB954]/20 hover:bg-[#1DB954]/30 text-[#1DB954] text-xs font-medium transition-all cursor-pointer active:scale-95 disabled:opacity-50"
+            >
+              {spotifyStore.isImporting ? 'Syncing…' : 'Sync'}
+            </button>
+            <button
+              type="button"
+              onclick={() => void spotifyStore.signOut()}
+              class="w-8 h-8 rounded-lg bg-white/5 hover:bg-red-500/15 text-neutral-400 hover:text-red-300 flex items-center justify-center transition-colors cursor-pointer active:scale-95"
+              title="Disconnect Spotify"
+              aria-label="Disconnect Spotify"
+            >
+              <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+              </svg>
+            </button>
+          {:else}
+            <button
+              type="button"
+              onclick={() => {
+                if (!spotifyStore.status.is_configured) {
+                  showSpotifyIdInput = true;
+                  navigationStore.showToastNotification('Add Spotify Client ID first', 1700, 'neutral');
+                  return;
+                }
+                void spotifyStore.signIn();
+              }}
+              disabled={spotifyStore.isConnecting}
+              class="h-8 px-3.5 rounded-full bg-[#1DB954] text-black hover:opacity-90 text-xs font-semibold transition-all cursor-pointer active:scale-95 disabled:opacity-60"
+            >
+              {spotifyStore.isConnecting ? 'Connecting…' : 'Connect'}
+            </button>
+          {/if}
+        </div>
+      </div>
+
+      {#if showSpotifyIdInput}
+        <div class="flex flex-col gap-1.5">
+          <div class="flex items-center gap-2">
+            <input
+              type="text"
+              bind:value={spotifyClientDraft}
+              placeholder="Spotify Client ID (from developer.spotify.com)"
+              class="flex-1 bg-white/[0.06] focus:bg-white/[0.1] rounded-xl px-3.5 py-2 text-xs text-white placeholder:text-neutral-500 focus:outline-none font-mono transition-colors"
+            />
+            <button
+              type="button"
+              onclick={() => void spotifyStore.setClientId(spotifyClientDraft)}
+              class="h-8 px-3.5 rounded-xl bg-white/[0.1] hover:bg-white/[0.16] text-xs font-medium text-white cursor-pointer active:scale-95 shrink-0"
+            >
+              Save
+            </button>
+          </div>
+          <span class="text-[11px] text-neutral-500 font-mono">
+            Redirect URIs: http://127.0.0.1:43821/callback · vibes://spotify-callback
+          </span>
+        </div>
+      {/if}
+    </div>
 
     <!-- Setting Row: Share Listening Activity with Jam Friends -->
     <div class="py-2.5 min-h-10 flex items-center justify-between gap-6 w-full">

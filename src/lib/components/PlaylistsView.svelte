@@ -7,6 +7,8 @@
   import { savedStore } from '../savedStore.svelte';
   import { likedStore } from '../likedStore.svelte';
   import { settings } from '../settings.svelte';
+  import { googleAuthStore } from '../googleAuthStore.svelte';
+  import { spotifyStore } from '../spotifyStore.svelte';
   import { getStoredRegionPreference, resolveEffectiveCountryCode } from '../recommendation/location';
   import { formatSongSize, formatToastLabel, MAX_PLAYLIST_NAME_LENGTH, splitHighlightParts } from '../utils';
   import { navigationStore } from '../navigationStore.svelte';
@@ -1959,8 +1961,58 @@
       </div>
 
       <p class="text-xs text-neutral-400 leading-relaxed">
-        Paste any public or unlisted YouTube playlist or Spotify playlist/album link. All tracks will be instantly imported into your library.
+        Sync your entire YouTube or Spotify account automatically, or paste any public/unlisted playlist link below.
       </p>
+
+      <div class="flex items-center gap-2">
+        <button
+          type="button"
+          onclick={() => {
+            if (!googleAuthStore.status.signed_in || googleAuthStore.youtubeNeedsReauth) {
+              void googleAuthStore.signIn();
+            } else {
+              void googleAuthStore.importYouTubePlaylists(false, false);
+            }
+          }}
+          disabled={googleAuthStore.isImportingYouTube || googleAuthStore.isSigningIn}
+          class="flex-1 h-9 px-3 rounded-xl bg-red-500/15 hover:bg-red-500/25 text-red-300 text-xs font-semibold transition-all cursor-pointer active:scale-[0.98] disabled:opacity-50"
+        >
+          {#if googleAuthStore.isImportingYouTube}
+            Syncing YouTube…
+          {:else if googleAuthStore.status.signed_in}
+            Sync YouTube
+          {:else}
+            YouTube Login
+          {/if}
+        </button>
+
+        <button
+          type="button"
+          onclick={() => {
+            if (!spotifyStore.status.signed_in) {
+              if (!spotifyStore.status.is_configured) {
+                showImportModal = false;
+                navigationStore.recordTab('settings');
+                navigationStore.showToastNotification('Add Spotify Client ID in Settings → Spotify', 2200, 'neutral');
+                return;
+              }
+              void spotifyStore.signIn();
+            } else {
+              void spotifyStore.importPlaylists(false, false);
+            }
+          }}
+          disabled={spotifyStore.isConnecting || spotifyStore.isImporting}
+          class="flex-1 h-9 px-3 rounded-xl bg-[#1DB954]/20 hover:bg-[#1DB954]/30 text-[#1DB954] text-xs font-semibold transition-all cursor-pointer active:scale-[0.98] disabled:opacity-50"
+        >
+          {#if spotifyStore.isImporting}
+            Syncing Spotify…
+          {:else if spotifyStore.status.signed_in}
+            Sync Spotify
+          {:else}
+            Spotify Login
+          {/if}
+        </button>
+      </div>
 
       <form onsubmit={(e) => { e.preventDefault(); handleImportSubmit(); }} class="flex flex-col gap-3">
         <div class="flex flex-col gap-1.5">

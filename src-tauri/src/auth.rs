@@ -21,7 +21,8 @@ const EMBEDDED_OAUTH_CONFIG: &str =
 const GOOGLE_AUTH_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
 const GOOGLE_USERINFO_ENDPOINT: &str = "https://openidconnect.googleapis.com/v1/userinfo";
-const DRIVE_APPDATA_SCOPE: &str = "openid email profile https://www.googleapis.com/auth/drive.appdata";
+const GOOGLE_OAUTH_SCOPES: &str =
+    "openid email profile https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/youtube.readonly";
 
 #[derive(Debug, Clone, Default, Deserialize)]
 struct RawOAuthConfig {
@@ -357,11 +358,12 @@ fn build_google_auth_url(
         ("client_id", client_id),
         ("redirect_uri", redirect_uri),
         ("response_type", "code"),
-        ("scope", DRIVE_APPDATA_SCOPE),
+        ("scope", GOOGLE_OAUTH_SCOPES),
         ("code_challenge", code_challenge),
         ("code_challenge_method", "S256"),
         ("state", state),
         ("access_type", "offline"),
+        ("include_granted_scopes", "true"),
         ("prompt", "select_account"),
     ];
     let query: Vec<String> = params

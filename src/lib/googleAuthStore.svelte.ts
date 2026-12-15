@@ -55,6 +55,9 @@ class GoogleAuthStore {
   isStatusResolved = $state<boolean>(!hasTauri());
   isSigningIn = $state<boolean>(false);
   isSyncing = $state<boolean>(false);
+  isImportingYouTube = $state<boolean>(false);
+  youtubeImportMessage = $state<string>('');
+  youtubeNeedsReauth = $state<boolean>(false);
   lastError = $state<string | null>(null);
 
   private initialized = false;
@@ -158,7 +161,9 @@ class GoogleAuthStore {
       if (nextStatus.signed_in) {
         const label = nextStatus.user?.name || nextStatus.user?.email || 'Google';
         navigationStore.showToastNotification(`Signed in as ${label}`, 1800, 'accent');
-        void this.syncNow(true);
+        void this.syncNow(true).then(() => {
+          void this.importYouTubePlaylists(true, false);
+        });
         return true;
       }
       return false;
@@ -364,6 +369,48 @@ class GoogleAuthStore {
       return false;
     } finally {
       this.isSyncing = false;
+    }
+  }
+
+  async importYouTubePlaylists(respectDeletes = false, silent = false) {
+    if (!hasTauri() || !this.status.signed_in || this.isImportingYouTube) return null;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+    this.isImportingYouTube = true;
+    try {
+      const res = await invoke<{
+        ok: boolean;
+        imported_count: number;
+        updated_count: number;
+        track_count: number;
+        needs_reauth: boolean;
+        message: string;
+        playlists: any[];
+      }>('import_youtube_account_playlists', { respectDeletes });
+      this.youtubeNeedsReauth = Boolean(res.needs_reauth);
+      this.youtubeImportMessage = res.message || '';
+      if (Array.isArray(res.playlists)) {
+        playlistStore.playlists = res.playlists;
+      }
+      if (res.ok) {
+        if (res.imported_count > 0 || res.updated_count > 0) {
+          window.dispatchEvent(new CustomEvent('vibes:library-changed'));
+        }
+        if (!silent && (res.imported_count > 0 || !respectDeletes)) {
+          navigationStore.showToastNotification(res.message, 2200, 'accent');
+        }
+      } else if (!silent) {
+        navigationStore.showToastNotification(res.message, 2400, res.needs_reauth ? 'neutral' : 'error');
+      }
+      return res;
+    } catch (e: any) {
+      const msg = typeof e === 'string' ? e : e?.message || 'YouTube import failed';
+      this.youtubeImportMessage = msg;
+      if (!silent) {
+        navigationStore.showToastNotification(msg, 2000, 'error');
+      }
+      return null;
+    } finally {
+      this.isImportingYouTube = false;
     }
   }
 

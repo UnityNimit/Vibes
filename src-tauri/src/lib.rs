@@ -5,6 +5,7 @@ pub mod drive_sync;
 pub mod library;
 pub mod lyrics;
 pub mod models;
+pub mod playlist_sync;
 pub mod youtube;
 
 use cache::{
@@ -529,6 +530,54 @@ async fn discord_clear_presence() -> Result<discord_rpc::DiscordRpcStatus, Strin
         .map_err(|e| format!("Discord task error: {}", e))
 }
 
+#[tauri::command]
+async fn import_youtube_account_playlists(
+    respect_deletes: bool,
+) -> Result<playlist_sync::PlaylistSyncResult, String> {
+    playlist_sync::import_youtube_account_playlists(respect_deletes).await
+}
+
+#[tauri::command]
+fn get_spotify_auth_status() -> playlist_sync::SpotifyAuthStatus {
+    playlist_sync::get_spotify_auth_status()
+}
+
+#[tauri::command]
+fn set_spotify_client_id(client_id: String) -> Result<playlist_sync::SpotifyAuthStatus, String> {
+    playlist_sync::set_spotify_client_id(client_id)
+}
+
+#[tauri::command]
+async fn spotify_sign_in_desktop(
+    app: tauri::AppHandle,
+) -> Result<playlist_sync::SpotifyAuthStatus, String> {
+    playlist_sync::spotify_sign_in_desktop(app).await
+}
+
+#[tauri::command]
+fn spotify_prepare_mobile_oauth() -> Result<playlist_sync::SpotifyMobileOAuthPrep, String> {
+    playlist_sync::spotify_prepare_mobile_oauth()
+}
+
+#[tauri::command]
+async fn spotify_complete_mobile_oauth(
+    callback_url: String,
+) -> Result<playlist_sync::SpotifyAuthStatus, String> {
+    playlist_sync::spotify_complete_mobile_oauth(callback_url).await
+}
+
+#[tauri::command]
+fn spotify_sign_out() -> Result<playlist_sync::SpotifyAuthStatus, String> {
+    playlist_sync::spotify_sign_out()
+}
+
+#[tauri::command]
+async fn import_spotify_account_playlists(
+    respect_deletes: bool,
+) -> Result<playlist_sync::PlaylistSyncResult, String> {
+    playlist_sync::import_spotify_account_playlists(respect_deletes).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -617,6 +666,14 @@ pub fn run() {
             set_media_quality,
             discord_update_presence,
             discord_clear_presence,
+            import_youtube_account_playlists,
+            get_spotify_auth_status,
+            set_spotify_client_id,
+            spotify_sign_in_desktop,
+            spotify_prepare_mobile_oauth,
+            spotify_complete_mobile_oauth,
+            spotify_sign_out,
+            import_spotify_account_playlists,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -22,6 +22,7 @@
   import { searchStore } from '$lib/searchStore.svelte';
   import { mobilePlayerMorph } from '$lib/mobilePlayerMorph';
   import { googleAuthStore } from '$lib/googleAuthStore.svelte';
+  import { spotifyStore } from '$lib/spotifyStore.svelte';
   import { socialStore } from '$lib/socialStore.svelte';
   import { player } from '$lib/player.svelte';
   import { settings } from '$lib/settings.svelte';
@@ -57,6 +58,7 @@
 
   onMount(() => {
     googleAuthStore.init();
+    spotifyStore.init();
     socialStore.init();
     isMobileView = isMobile();
     if (isMobileView) {
