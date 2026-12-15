@@ -247,6 +247,8 @@ fn save_spotify_session(session: StoredSpotifySession) -> Result<(), String> {
     Ok(())
 }
 
+const DEFAULT_SPOTIFY_CLIENT_ID: &str = "e4d846b0dec24927b63f0386661148e2";
+
 fn resolve_spotify_client_id() -> String {
     if let Some(sess) = get_spotify_session() {
         if is_valid_spotify_client_id(&sess.client_id) {
@@ -272,7 +274,7 @@ fn resolve_spotify_client_id() -> String {
             return cfg.spotify_client_id.trim().to_string();
         }
     }
-    String::new()
+    DEFAULT_SPOTIFY_CLIENT_ID.to_string()
 }
 
 pub fn get_spotify_auth_status() -> SpotifyAuthStatus {

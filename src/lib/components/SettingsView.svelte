@@ -261,7 +261,7 @@
             {:else if spotifyStore.status.signed_in}
               {spotifyStore.status.user_name || 'Connected'} · {spotifyStore.lastMessage || 'Synced'}
             {:else}
-              {spotifyStore.lastError || (spotifyStore.status.is_configured ? 'Auto-import playlists & liked songs on login' : 'Tap Setup to add your Spotify Client ID')}
+              {spotifyStore.lastError || 'Auto-import playlists & liked songs on login'}
             {/if}
           </span>
         </div>
