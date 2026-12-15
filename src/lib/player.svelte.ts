@@ -100,6 +100,14 @@ class PlayerState {
   private discordSyncTimer: ReturnType<typeof setTimeout> | null = null;
   discordJamInfoProvider: (() => { code: string | null; peerCount: number; jamUrl: string | null }) | null = null;
 
+  // Sleep Timer State (supports fixed minutes or End of Track with smooth fade-out)
+  sleepTimerMode = $state<'off' | 'end_of_track' | 'minutes'>('off');
+  sleepTimerEndsAt = $state<number | null>(null);
+  sleepTimerRemainingSecs = $state<number>(0);
+  private sleepTimerInterval: ReturnType<typeof setInterval> | null = null;
+  private sleepFadeApplied = false;
+  private sleepBaseVolume: number | null = null;
+
   constructor() {
     if (typeof window !== 'undefined') {
       const savedVol = localStorage.getItem('vibes_volume');
@@ -1407,6 +1415,13 @@ class PlayerState {
       invoke('trigger_auto_cache', { song: this.currentSong }).catch(() => {});
     }
 
+    if (this.sleepTimerMode === 'end_of_track') {
+      this.clearSleepTimer();
+      this.pause();
+      navigationStore.showToastNotification('Sleep timer paused playback', 2000, 'neutral');
+      return;
+    }
+
     if (this.jamDelegate?.isGuest()) {
       // Guest lets Host orchestrate track progression
       return;
@@ -1951,6 +1966,69 @@ class PlayerState {
     }
 
     this.scheduleDiscordPresenceSync();
+  }
+
+  setSleepTimerMinutes(minutes: number | null) {
+    this.clearSleepTimer(true);
+    if (!minutes || minutes <= 0) {
+      navigationStore.showToastNotification('Sleep timer off', 1300, 'neutral');
+      return;
+    }
+    this.sleepTimerMode = 'minutes';
+    this.sleepTimerEndsAt = Date.now() + minutes * 60_000;
+    this.sleepTimerRemainingSecs = minutes * 60;
+    this.sleepFadeApplied = false;
+    this.sleepBaseVolume = this.volume;
+    navigationStore.showToastNotification(`Sleep timer: ${minutes}m`, 1500, 'accent');
+
+    this.sleepTimerInterval = setInterval(() => {
+      if (!this.sleepTimerEndsAt) {
+        this.clearSleepTimer(true);
+        return;
+      }
+      const remMs = this.sleepTimerEndsAt - Date.now();
+      if (remMs <= 0) {
+        this.clearSleepTimer(false);
+        this.pause();
+        if (this.audio && this.sleepBaseVolume !== null) {
+          this.audio.volume = this.isMuted ? 0 : this.sleepBaseVolume;
+        }
+        this.sleepBaseVolume = null;
+        navigationStore.showToastNotification('Sleep timer paused playback', 2200, 'neutral');
+        return;
+      }
+      this.sleepTimerRemainingSecs = Math.ceil(remMs / 1000);
+      // Smooth 4-second volume fade-out right before sleep timer expires
+      if (remMs <= 4000 && this.audio && !this.isMuted && this.sleepBaseVolume !== null) {
+        this.sleepFadeApplied = true;
+        this.audio.volume = Math.max(0, this.sleepBaseVolume * (remMs / 4000));
+      }
+    }, 500);
+  }
+
+  setSleepTimerEndOfTrack() {
+    this.clearSleepTimer(true);
+    this.sleepTimerMode = 'end_of_track';
+    this.sleepTimerEndsAt = null;
+    this.sleepTimerRemainingSecs = 0;
+    navigationStore.showToastNotification('Sleep timer: End of track', 1600, 'accent');
+  }
+
+  clearSleepTimer(restoreVolume = true) {
+    if (this.sleepTimerInterval) {
+      clearInterval(this.sleepTimerInterval);
+      this.sleepTimerInterval = null;
+    }
+    this.sleepTimerMode = 'off';
+    this.sleepTimerEndsAt = null;
+    this.sleepTimerRemainingSecs = 0;
+    if (restoreVolume && this.sleepFadeApplied && this.audio && this.sleepBaseVolume !== null) {
+      this.audio.volume = this.isMuted ? 0 : this.sleepBaseVolume;
+    }
+    this.sleepFadeApplied = false;
+    if (restoreVolume) {
+      this.sleepBaseVolume = null;
+    }
   }
 
   scheduleDiscordPresenceSync() {

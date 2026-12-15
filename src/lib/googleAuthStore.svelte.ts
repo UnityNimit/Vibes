@@ -375,6 +375,17 @@ class GoogleAuthStore {
   async importYouTubePlaylists(respectDeletes = false, silent = false) {
     if (!hasTauri() || !this.status.signed_in || this.isImportingYouTube) return null;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+    // Conserve YouTube Data API v3 daily quota on automatic logins (manual Sync bypasses cooldown)
+    if (respectDeletes && typeof window !== 'undefined') {
+      try {
+        const lastAuto = Number(localStorage.getItem('vibes_yt_auto_import_ts_v1') || '0');
+        if (Number.isFinite(lastAuto) && Date.now() - lastAuto < 6 * 60 * 60 * 1000) {
+          return null;
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
     this.isImportingYouTube = true;
     try {
       const res = await invoke<{
@@ -392,6 +403,13 @@ class GoogleAuthStore {
         playlistStore.playlists = res.playlists;
       }
       if (res.ok) {
+        if (typeof window !== 'undefined') {
+          try {
+            localStorage.setItem('vibes_yt_auto_import_ts_v1', String(Date.now()));
+          } catch {
+            // ignore
+          }
+        }
         if (res.imported_count > 0 || res.updated_count > 0) {
           window.dispatchEvent(new CustomEvent('vibes:library-changed'));
         }

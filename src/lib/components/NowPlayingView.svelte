@@ -11,6 +11,8 @@
   import { savedStore } from '../savedStore.svelte';
   import { formatTime, formatToastLabel, MAX_PLAYLIST_NAME_LENGTH } from '../utils';
   import { navigationStore } from '../navigationStore.svelte';
+  import { jamStore } from '../jamStore.svelte';
+  import { copyTextWithFallback } from '../clipboard';
   import { mobilePlayerMorph } from '../mobilePlayerMorph';
   import { clamp, evaluateCriticalSpring } from '../spring';
   import { songContextMenu } from '../songContextMenuStore.svelte';
@@ -50,6 +52,36 @@
   let lyricShareOpen = $state(false);
   let lyricShareBlob = $state<Blob | null>(null);
   let lyricShareGenerating = $state(false);
+  let showSleepTimerMenu = $state(false);
+  let isStartingInstantJam = $state(false);
+
+  const sleepTimerLabel = $derived.by(() => {
+    if (player.sleepTimerMode === 'end_of_track') return 'Track';
+    if (player.sleepTimerMode === 'minutes' && player.sleepTimerRemainingSecs > 0) {
+      const m = Math.floor(player.sleepTimerRemainingSecs / 60);
+      const s = player.sleepTimerRemainingSecs % 60;
+      return `${m}:${String(s).padStart(2, '0')}`;
+    }
+    return 'Sleep';
+  });
+
+  async function handleInstantJam() {
+    if (isStartingInstantJam) return;
+    if (jamStore.status === 'connected' && jamStore.roomCode) {
+      navigationStore.recordTab('jam');
+      return;
+    }
+    isStartingInstantJam = true;
+    try {
+      const code = await jamStore.startHostFromUi();
+      if (code) {
+        await copyTextWithFallback(jamStore.getShareUrl(code));
+        navigationStore.showToastNotification(`Jam ${code} live · link copied`, 2000, 'accent');
+      }
+    } finally {
+      isStartingInstantJam = false;
+    }
+  }
 
   async function openLyricShareCard(rawText: string) {
     const clean = (rawText || '').trim();
@@ -1535,13 +1567,11 @@
         </div>
       </div>
 
-      <!-- Bottom Morphing Chrome Group (Title, Progress, Controls, Playlist Row) -->
+      <!-- Bottom Morphing Chrome Group (Title, Quick Actions, Progress, Controls, Playlist Row) -->
       <div bind:this={bottomChromeEl} class="w-full flex flex-col items-center flex-shrink-0 relative z-20 will-change-[transform,opacity]">
-      <!-- Below Art: Song Name & Artist on Left, Download Button on Right Edge -->
-      <div class="w-full max-w-sm px-4 flex items-center justify-between min-w-0 flex-shrink-0">
-        <!-- Title & Artist -->
-        <div class="flex-1 min-w-0 pr-3 flex flex-col items-start">
-          <!-- Song Name -->
+      {#if settings.experimentalUi}
+        <!-- Experimental Mobile Layout: Centered Title & Artist + Sleep Timer / Instant Jam / Download -->
+        <div class="w-full max-w-sm px-5 flex flex-col items-center text-center min-w-0 flex-shrink-0">
           <div class="relative w-full overflow-hidden">
             {#if isTitleOverflowing}
               <div
@@ -1552,13 +1582,12 @@
                 <h2 class="text-xl sm:text-2xl font-bold text-white tracking-tight leading-tight">{cleanTitle}</h2>
               </div>
             {:else}
-              <h2 class="text-xl sm:text-2xl font-bold text-white tracking-tight truncate w-full leading-tight">
+              <h2 class="text-xl sm:text-2xl font-bold text-white tracking-tight truncate w-full text-center leading-tight">
                 {cleanTitle}
               </h2>
             {/if}
           </div>
 
-          <!-- Clickable Artist Name -->
           <div
             role="button"
             tabindex="0"
@@ -1576,24 +1605,126 @@
                 <p class="text-sm font-medium text-neutral-400 group-hover:text-white transition-colors leading-tight">{cleanArtist}</p>
               </div>
             {:else}
-              <p class="text-sm font-medium text-neutral-400 group-hover:text-white transition-colors truncate w-full leading-tight">
+              <p class="text-sm font-medium text-neutral-400 group-hover:text-white transition-colors truncate w-full text-center leading-tight">
                 {cleanArtist}
               </p>
             {/if}
           </div>
-        </div>
 
-        <!-- Download Button on the Right Edge -->
-        <button
-          type="button"
-          onclick={() => player.toggleDownload()}
-          disabled={player.isDownloading}
-          class="w-11 h-11 rounded-full flex items-center justify-center flex-shrink-0 transition-[transform,color] duration-150 cursor-pointer active:scale-90 {player.isCached ? 'text-accent' : 'text-neutral-400 hover:text-white'}"
-          aria-label="Download song"
-        >
-          <DownloadIcon isDownloading={player.isDownloading} isSaved={player.isCached} size={24} strokeWidth={2} />
-        </button>
-      </div>
+          <!-- Quick Action Row: Sleep Timer · Instant Jam · Download -->
+          <div class="w-full flex items-center justify-center gap-2.5 mt-4 relative">
+            <button
+              type="button"
+              onclick={() => (showSleepTimerMenu = !showSleepTimerMenu)}
+              class="h-9 px-3.5 rounded-full vibes-squircle backdrop-blur-xl text-xs font-medium inline-flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 {player.sleepTimerMode !== 'off'
+                ? 'bg-accent/22 text-accent'
+                : 'bg-white/[0.08] hover:bg-white/[0.14] text-neutral-200'}"
+              aria-label="Sleep timer"
+              title="Sleep timer"
+            >
+              <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z" />
+              </svg>
+              <span class="tabular-nums">{sleepTimerLabel}</span>
+            </button>
+
+            <button
+              type="button"
+              onclick={() => void handleInstantJam()}
+              disabled={isStartingInstantJam}
+              class="h-9 px-3.5 rounded-full vibes-squircle backdrop-blur-xl text-xs font-medium inline-flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 disabled:opacity-50 {jamStore.status === 'connected'
+                ? 'bg-emerald-500/20 text-emerald-300'
+                : 'bg-white/[0.08] hover:bg-white/[0.14] text-neutral-200'}"
+              aria-label="Instant Jam"
+              title={jamStore.status === 'connected' ? 'Open live Jam room' : 'Start Instant Jam & copy link'}
+            >
+              {#if isStartingInstantJam}
+                <div class="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin"></div>
+              {:else if jamStore.status === 'connected'}
+                <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+              {:else}
+                <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M8.5 16.5a5 5 0 010-7m7 7a5 5 0 000-7M5 20a10 10 0 010-14m14 14a10 10 0 000-14" />
+                  <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+                </svg>
+              {/if}
+              <span>{jamStore.status === 'connected' ? `Jam · ${jamStore.peerCount}` : 'Jam'}</span>
+            </button>
+
+            <button
+              type="button"
+              onclick={() => player.toggleDownload()}
+              disabled={player.isDownloading}
+              class="h-9 px-3.5 rounded-full vibes-squircle backdrop-blur-xl text-xs font-medium inline-flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 disabled:opacity-50 {player.isCached
+                ? 'bg-accent/22 text-accent'
+                : 'bg-white/[0.08] hover:bg-white/[0.14] text-neutral-200'}"
+              aria-label="Download song"
+              title={player.isCached ? 'Saved offline' : 'Download offline'}
+            >
+              <DownloadIcon isDownloading={player.isDownloading} isSaved={player.isCached} size={15} strokeWidth={2.2} />
+              <span>{player.isCached ? 'Saved' : 'Save'}</span>
+            </button>
+          </div>
+        </div>
+      {:else}
+        <!-- Classic Mobile Layout: Song Name & Artist on Left, Download Button on Right Edge -->
+        <div class="w-full max-w-sm px-4 flex items-center justify-between min-w-0 flex-shrink-0">
+          <!-- Title & Artist -->
+          <div class="flex-1 min-w-0 pr-3 flex flex-col items-start">
+            <!-- Song Name -->
+            <div class="relative w-full overflow-hidden">
+              {#if isTitleOverflowing}
+                <div
+                  class="flex items-center gap-8 whitespace-nowrap marquee-track"
+                  style="animation-duration: {marqueeTitleDuration}s; animation-play-state: {isVisible && (mobileDrawer === null || drawerAnimating.similar || drawerAnimating.collection) ? 'running' : 'paused'};"
+                >
+                  <h2 class="text-xl sm:text-2xl font-bold text-white tracking-tight leading-tight">{cleanTitle}</h2>
+                  <h2 class="text-xl sm:text-2xl font-bold text-white tracking-tight leading-tight">{cleanTitle}</h2>
+                </div>
+              {:else}
+                <h2 class="text-xl sm:text-2xl font-bold text-white tracking-tight truncate w-full leading-tight">
+                  {cleanTitle}
+                </h2>
+              {/if}
+            </div>
+
+            <!-- Clickable Artist Name -->
+            <div
+              role="button"
+              tabindex="0"
+              onclick={() => player.currentSong && navigationStore.openArtistByName(player.currentSong.artist, player.currentSong.artist_id)}
+              onkeydown={(e) => { if (e.key === 'Enter' && player.currentSong) navigationStore.openArtistByName(player.currentSong.artist, player.currentSong.artist_id); }}
+              class="relative w-full overflow-hidden mt-1 cursor-pointer group"
+              title="Open artist"
+            >
+              {#if isArtistOverflowing}
+                <div
+                  class="flex items-center gap-8 whitespace-nowrap marquee-track"
+                  style="animation-duration: {marqueeArtistDuration}s; animation-play-state: {isVisible && (mobileDrawer === null || drawerAnimating.similar || drawerAnimating.collection) ? 'running' : 'paused'};"
+                >
+                  <p class="text-sm font-medium text-neutral-400 group-hover:text-white transition-colors leading-tight">{cleanArtist}</p>
+                  <p class="text-sm font-medium text-neutral-400 group-hover:text-white transition-colors leading-tight">{cleanArtist}</p>
+                </div>
+              {:else}
+                <p class="text-sm font-medium text-neutral-400 group-hover:text-white transition-colors truncate w-full leading-tight">
+                  {cleanArtist}
+                </p>
+              {/if}
+            </div>
+          </div>
+
+          <!-- Download Button on the Right Edge -->
+          <button
+            type="button"
+            onclick={() => player.toggleDownload()}
+            disabled={player.isDownloading}
+            class="w-11 h-11 rounded-full flex items-center justify-center flex-shrink-0 transition-[transform,color] duration-150 cursor-pointer active:scale-90 {player.isCached ? 'text-accent' : 'text-neutral-400 hover:text-white'}"
+            aria-label="Download song"
+          >
+            <DownloadIcon isDownloading={player.isDownloading} isSaved={player.isCached} size={24} strokeWidth={2} />
+          </button>
+        </div>
+      {/if}
 
       <!-- Below Artist: Animated Wave Progress Bar & Time Stamps -->
       <div class="w-full max-w-sm px-4 mt-3 flex flex-col gap-1.5 flex-shrink-0">
@@ -2075,6 +2206,69 @@
     lyricShareOpen = false;
   }}
 />
+
+{#if showSleepTimerMenu}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="fixed inset-0 z-[115] bg-black/70 backdrop-blur-xl flex items-end sm:items-center justify-center p-4"
+    onclick={() => (showSleepTimerMenu = false)}
+  >
+    <div
+      class="w-full max-w-xs rounded-3xl vibes-squircle bg-[#111116] p-4 flex flex-col gap-2 shadow-[0_28px_80px_rgba(0,0,0,0.8)]"
+      onclick={(e) => e.stopPropagation()}
+    >
+      <div class="flex items-center justify-between px-1 pb-1">
+        <span class="text-sm font-semibold text-white">Sleep Timer</span>
+        <button
+          type="button"
+          onclick={() => (showSleepTimerMenu = false)}
+          class="w-7 h-7 rounded-full bg-white/[0.08] text-neutral-300 hover:text-white flex items-center justify-center cursor-pointer active:scale-95"
+          aria-label="Close sleep timer"
+        >
+          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.4">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+      {#each [10, 15, 30, 45, 60] as mins (mins)}
+        <button
+          type="button"
+          onclick={() => {
+            player.setSleepTimerMinutes(mins);
+            showSleepTimerMenu = false;
+          }}
+          class="h-10 px-4 rounded-xl vibes-squircle text-left text-sm font-medium bg-white/[0.05] hover:bg-white/[0.11] text-white transition-colors cursor-pointer active:scale-[0.98] flex items-center justify-between"
+        >
+          <span>{mins} minutes</span>
+        </button>
+      {/each}
+      <button
+        type="button"
+        onclick={() => {
+          player.setSleepTimerEndOfTrack();
+          showSleepTimerMenu = false;
+        }}
+        class="h-10 px-4 rounded-xl vibes-squircle text-left text-sm font-medium transition-colors cursor-pointer active:scale-[0.98] {player.sleepTimerMode === 'end_of_track' ? 'bg-accent/22 text-accent' : 'bg-white/[0.05] hover:bg-white/[0.11] text-white'}"
+      >
+        End of current track
+      </button>
+      {#if player.sleepTimerMode !== 'off'}
+        <button
+          type="button"
+          onclick={() => {
+            player.clearSleepTimer(true);
+            navigationStore.showToastNotification('Sleep timer off', 1300, 'neutral');
+            showSleepTimerMenu = false;
+          }}
+          class="h-10 px-4 rounded-xl vibes-squircle text-left text-sm font-medium bg-red-500/15 hover:bg-red-500/25 text-red-300 transition-colors cursor-pointer active:scale-[0.98]"
+        >
+          Turn off timer
+        </button>
+      {/if}
+    </div>
+  </div>
+{/if}
 
 <style>
   @keyframes marquee {

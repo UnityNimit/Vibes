@@ -59,7 +59,7 @@ class MobilePlayerMorphController {
     this.onSettledOpenChangeCallback?.(val);
   }
 
-  private readonly SPRING_OMEGA = 15.8;
+  private readonly SPRING_OMEGA = 17.5;
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -439,6 +439,7 @@ class MobilePlayerMorphController {
       }
       if (this.sheetSurfaceEl) {
         this.sheetSurfaceEl.style.opacity = '0';
+        this.sheetSurfaceEl.style.transform = '';
         this.sheetSurfaceEl.style.borderTopLeftRadius = '34px';
         this.sheetSurfaceEl.style.borderTopRightRadius = '34px';
         (this.sheetSurfaceEl.style as any).cornerShape = 'squircle';
@@ -508,6 +509,7 @@ class MobilePlayerMorphController {
       }
       if (this.sheetSurfaceEl) {
         this.sheetSurfaceEl.style.opacity = '1';
+        this.sheetSurfaceEl.style.transform = '';
         this.sheetSurfaceEl.style.borderTopLeftRadius = '0px';
         this.sheetSurfaceEl.style.borderTopRightRadius = '0px';
         (this.sheetSurfaceEl.style as any).cornerShape = '';
@@ -586,12 +588,24 @@ class MobilePlayerMorphController {
     }
 
     if (this.sheetSurfaceEl) {
-      const surfaceAlpha = clamp(p * 4.4, 0, 1);
-      const topCorner = (1 - smoothstep(0.55, 1.0, p)) * 34;
-      this.sheetSurfaceEl.style.opacity = surfaceAlpha.toFixed(3);
-      this.sheetSurfaceEl.style.borderTopLeftRadius = `${topCorner.toFixed(1)}px`;
-      this.sheetSurfaceEl.style.borderTopRightRadius = `${topCorner.toFixed(1)}px`;
-      (this.sheetSurfaceEl.style as any).cornerShape = 'squircle';
+      if (this.miniSquircleMode) {
+        const surfaceAlpha = smoothstep(0.02, 0.36, p);
+        const topCorner = (1 - smoothstep(0.45, 1.0, p)) * 30;
+        const sheetScale = lerp(0.92, 1, smoothstep(0, 0.85, p));
+        this.sheetSurfaceEl.style.opacity = surfaceAlpha.toFixed(3);
+        this.sheetSurfaceEl.style.transform = `scale(${sheetScale.toFixed(4)}) translateZ(0)`;
+        this.sheetSurfaceEl.style.borderTopLeftRadius = `${topCorner.toFixed(1)}px`;
+        this.sheetSurfaceEl.style.borderTopRightRadius = `${topCorner.toFixed(1)}px`;
+        (this.sheetSurfaceEl.style as any).cornerShape = 'squircle';
+      } else {
+        const surfaceAlpha = clamp(p * 4.4, 0, 1);
+        const topCorner = (1 - smoothstep(0.55, 1.0, p)) * 34;
+        this.sheetSurfaceEl.style.opacity = surfaceAlpha.toFixed(3);
+        this.sheetSurfaceEl.style.transform = '';
+        this.sheetSurfaceEl.style.borderTopLeftRadius = `${topCorner.toFixed(1)}px`;
+        this.sheetSurfaceEl.style.borderTopRightRadius = `${topCorner.toFixed(1)}px`;
+        (this.sheetSurfaceEl.style as any).cornerShape = 'squircle';
+      }
     }
 
     // 4. Shared Hero Artwork Morph (Experimental clean squircle <-> full squircle OR Classic spinning disc <-> upright squircle)
@@ -601,14 +615,13 @@ class MobilePlayerMorphController {
       const tx = (1 - p) * (geom.miniCx - geom.fullCx);
       const ty = (1 - p) * (geom.miniCy - geom.fullCy) - sheetY;
       if (this.miniSquircleMode) {
-        const supportsSquircle =
-          typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('corner-shape', 'squircle');
         const startRadiusFull = Math.min(geom.fullSize * 0.34, 14 / Math.max(0.14, miniScale));
         const radiusPx = lerp(startRadiusFull, 24, smoothstep(0, 1, p));
         this.heroArtTransformEl.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
         this.heroArtTransformEl.style.borderRadius = `${radiusPx.toFixed(1)}px`;
         (this.heroArtTransformEl.style as any).cornerShape = 'squircle';
-        this.heroArtTransformEl.style.clipPath = supportsSquircle ? '' : 'url(#vibes-sq-art)';
+        // Avoid per-frame SVG clipPath re-rasterization on mobile GPUs during active morph
+        this.heroArtTransformEl.style.clipPath = '';
       } else {
         const shapeT = smoothstep(0.08, 0.94, p);
         const radiusPx = lerp(geom.fullSize * 0.5, 24, shapeT);
@@ -639,13 +652,16 @@ class MobilePlayerMorphController {
       this.bottomChromeEl.style.transform = `translate3d(0, ${botShift.toFixed(2)}px, 0)`;
     }
 
-    // 6. BottomPlayer bar lift/fade & mini-disc handoff
-    const barFade = clamp(1 - p * 3.2, 0, 1);
-    const barLift = -p * 36;
-    const navDrop = p * 28;
+    // 6. BottomPlayer bar lift/scale/fade & mini-disc handoff
+    const barFade = clamp(1 - p * 3.0, 0, 1);
+    const barLift = this.miniSquircleMode ? -p * 20 : -p * 36;
+    const barScale = this.miniSquircleMode ? lerp(1, 0.94, smoothstep(0, 0.5, p)) : 1;
+    const navDrop = this.miniSquircleMode ? p * 44 : p * 28;
     this.appliedBarY = barLift;
     if (this.bottomBarEl) {
-      this.bottomBarEl.style.transform = `translate3d(0, ${barLift.toFixed(2)}px, 0)`;
+      this.bottomBarEl.style.transform = this.miniSquircleMode
+        ? `translate3d(0, ${barLift.toFixed(2)}px, 0) scale(${barScale.toFixed(4)})`
+        : `translate3d(0, ${barLift.toFixed(2)}px, 0)`;
       this.bottomBarEl.style.opacity = barFade.toFixed(3);
       this.bottomBarEl.style.visibility = barFade > 0.01 ? 'visible' : 'hidden';
       this.bottomBarEl.style.pointerEvents = !this.isDragging && p <= 0.25 ? 'auto' : 'none';

@@ -25,6 +25,17 @@
   let hasFriendBadge = $derived(
     socialStore.incomingFriendRequests.length > 0 && currentTab !== 'jam'
   );
+  let activeSlotIndex = $derived(
+    currentTab === 'search'
+      ? 0
+      : isPlaylistsActive
+        ? 1
+        : currentTab === 'jam'
+          ? 2
+          : currentTab === 'settings' || currentTab === 'history'
+            ? 3
+            : 0
+  );
 
   onMount(() => {
     return () => {
@@ -59,12 +70,21 @@
   class="fixed bottom-0 left-0 right-0 z-[42] bg-[#07070b]/78 backdrop-blur-2xl backdrop-saturate-150 shadow-[0_-10px_32px_rgba(0,0,0,0.75)] select-none font-sans will-change-[transform,opacity]"
   style="height: calc(3.5rem + env(safe-area-inset-bottom, 0px)); padding-bottom: env(safe-area-inset-bottom, 0px);"
 >
-  <div class="grid grid-cols-4 h-14 max-w-lg mx-auto px-2">
+  <div class="relative grid grid-cols-4 h-14 max-w-lg mx-auto px-2">
+    <!-- Sliding GPU active capsule indicator -->
+    <div
+      aria-hidden="true"
+      class="absolute top-1.5 bottom-1.5 left-2 w-[calc((100%-1rem)/4)] flex items-center justify-center pointer-events-none transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform"
+      style="transform: translate3d({activeSlotIndex * 100}%, 0, 0);"
+    >
+      <div class="w-12 h-9 rounded-2xl vibes-squircle bg-accent/14"></div>
+    </div>
+
     <!-- 1. Home -->
     <button
       type="button"
       onclick={handleHomeTap}
-      class="flex flex-col items-center justify-center gap-1 cursor-pointer active:scale-90 transition-all duration-150 {currentTab === 'search' ? 'text-accent' : 'text-neutral-500 hover:text-white'}"
+      class="relative z-10 flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-90 transition-all duration-200 {currentTab === 'search' ? 'text-accent scale-105' : 'text-neutral-500 hover:text-white'}"
       aria-label="Home"
       title="Home"
     >
@@ -75,28 +95,26 @@
           d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1v-9.5Z"
         />
       </svg>
-      <span class="w-1 h-1 rounded-full transition-opacity duration-150 {currentTab === 'search' ? 'bg-accent opacity-100' : 'opacity-0'}"></span>
     </button>
 
     <!-- 2. Playlists (Includes Liked Songs & Downloads inside) -->
     <button
       type="button"
       onclick={handlePlaylistsTap}
-      class="flex flex-col items-center justify-center gap-1 cursor-pointer active:scale-90 transition-all duration-150 {isPlaylistsActive ? 'text-accent' : 'text-neutral-500 hover:text-white'}"
+      class="relative z-10 flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-90 transition-all duration-200 {isPlaylistsActive ? 'text-accent scale-105' : 'text-neutral-500 hover:text-white'}"
       aria-label="Playlists"
       title="Playlists"
     >
       <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
         <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h10" />
       </svg>
-      <span class="w-1 h-1 rounded-full transition-opacity duration-150 {isPlaylistsActive ? 'bg-accent opacity-100' : 'opacity-0'}"></span>
     </button>
 
     <!-- 3. Friends / Jam -->
     <button
       type="button"
       onclick={() => onSelectTab('jam')}
-      class="relative flex flex-col items-center justify-center gap-1 cursor-pointer active:scale-90 transition-all duration-150 overflow-visible {currentTab === 'jam' || jamStore.status === 'connected' ? 'text-accent' : 'text-neutral-500 hover:text-white'}"
+      class="relative z-10 flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-90 transition-all duration-200 overflow-visible {currentTab === 'jam' || jamStore.status === 'connected' ? 'text-accent scale-105' : 'text-neutral-500 hover:text-white'}"
       aria-label="Friends"
       title="Friends"
     >
@@ -111,14 +129,13 @@
           <span class="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-accent ring-2 ring-black"></span>
         {/if}
       </div>
-      <span class="w-1 h-1 rounded-full transition-opacity duration-150 {currentTab === 'jam' ? 'bg-accent opacity-100' : 'opacity-0'}"></span>
     </button>
 
     <!-- 4. Settings -->
     <button
       type="button"
       onclick={() => onSelectTab('settings')}
-      class="flex flex-col items-center justify-center gap-1 cursor-pointer active:scale-90 transition-all duration-150 {currentTab === 'settings' || currentTab === 'history' ? 'text-accent' : 'text-neutral-500 hover:text-white'}"
+      class="relative z-10 flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-90 transition-all duration-200 {currentTab === 'settings' || currentTab === 'history' ? 'text-accent scale-105' : 'text-neutral-500 hover:text-white'}"
       aria-label="Settings"
       title="Settings"
     >
@@ -130,7 +147,6 @@
         />
         <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
       </svg>
-      <span class="w-1 h-1 rounded-full transition-opacity duration-150 {currentTab === 'settings' || currentTab === 'history' ? 'bg-accent opacity-100' : 'opacity-0'}"></span>
     </button>
   </div>
 </nav>

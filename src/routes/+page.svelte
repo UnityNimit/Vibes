@@ -49,6 +49,29 @@
   let appShellEl = $state<HTMLDivElement | null>(null);
   let morphBackdropEl = $state<HTMLDivElement | null>(null);
   let nowPlayingSheetEl = $state<HTMLDivElement | null>(null);
+  let tabAnimClass = $state<string>('');
+  let lastMobileTabSlot = 0;
+
+  function tabSlotOf(t: Tab): number | null {
+    if (t === 'search') return 0;
+    if (t === 'playlists' || t === 'liked' || t === 'saved') return 1;
+    if (t === 'jam') return 2;
+    if (t === 'settings' || t === 'history') return 3;
+    return null;
+  }
+
+  $effect(() => {
+    const slot = tabSlotOf(currentTab);
+    if (!useBottomNav || slot === null) return;
+    if (slot !== lastMobileTabSlot) {
+      const dir = slot > lastMobileTabSlot ? 'vibes-tab-enter-right' : 'vibes-tab-enter-left';
+      lastMobileTabSlot = slot;
+      tabAnimClass = '';
+      requestAnimationFrame(() => {
+        tabAnimClass = dir;
+      });
+    }
+  });
 
   $effect(() => {
     if (!mountedTabs.has(currentTab)) {
@@ -235,7 +258,7 @@
     <!-- Main Content Area (Pure black, no borders, preserved view state) -->
     <main class="flex-1 h-full flex flex-col relative overflow-hidden bg-black">
       {#if mountedTabs.has('search')}
-        <div class="flex-1 h-full flex flex-col overflow-hidden {currentTab === 'search' ? '' : 'hidden'}">
+        <div class="flex-1 h-full flex flex-col overflow-hidden {currentTab === 'search' ? (useBottomNav ? tabAnimClass : '') : 'hidden'}">
           <SearchView />
         </div>
       {/if}
@@ -250,17 +273,17 @@
         </div>
       {/if}
       {#if mountedTabs.has('playlists')}
-        <div class="flex-1 h-full flex flex-col overflow-hidden {currentTab === 'playlists' ? '' : 'hidden'}">
+        <div class="flex-1 h-full flex flex-col overflow-hidden {currentTab === 'playlists' ? (useBottomNav ? tabAnimClass : '') : 'hidden'}">
           <PlaylistsView isVisible={currentTab === 'playlists'} />
         </div>
       {/if}
       {#if mountedTabs.has('jam')}
-        <div class="flex-1 h-full flex flex-col overflow-hidden {currentTab === 'jam' ? '' : 'hidden'}">
+        <div class="flex-1 h-full flex flex-col overflow-hidden {currentTab === 'jam' ? (useBottomNav ? tabAnimClass : '') : 'hidden'}">
           <JamView />
         </div>
       {/if}
       {#if mountedTabs.has('settings')}
-        <div class="flex-1 h-full flex flex-col overflow-hidden {currentTab === 'settings' ? '' : 'hidden'}">
+        <div class="flex-1 h-full flex flex-col overflow-hidden {currentTab === 'settings' ? (useBottomNav ? tabAnimClass : '') : 'hidden'}">
           <SettingsView />
         </div>
       {/if}

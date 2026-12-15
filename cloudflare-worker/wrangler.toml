@@ -28,3 +28,6 @@ class_name = "JamRoomDO"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["UserPresenceDO", "JamRoomDO"]
+
+[triggers]
+crons = ["0 * * * *"]

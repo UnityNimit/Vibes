@@ -46,23 +46,32 @@ import {
 export { UserPresenceDO, JamRoomDO };
 
 const SESSION_TTL_SECS = 60 * 60 * 24 * 30;
-const DO_COOLDOWN_MS = 180_000;
+const DO_COOLDOWN_BASE_MS = 15_000;
+const DO_COOLDOWN_MAX_MS = 45_000;
 const HTTP_ONLINE_WINDOW_MS = 180_000;
 const HTTP_JOIN_REQUEST_TTL_MS = 75_000;
 const HTTP_JOIN_COOLDOWN_MS = 12_000;
 const JAM_ROOM_TTL_MS = 2 * 3600_000;
 const JAM_MEMBER_STALE_MS = 45_000;
+const JAM_EVENT_RETENTION_MS = 3 * 3600_000;
 let ephemeralDevSecret: string | null = null;
 let doCooldownUntil = 0;
+let doConsecutiveFailures = 0;
 
 function markDoFailure(err: unknown) {
   if (isQuotaOrTransientDoError(err)) {
-    doCooldownUntil = Date.now() + DO_COOLDOWN_MS;
+    doConsecutiveFailures = Math.min(4, doConsecutiveFailures + 1);
+    const delay = Math.min(DO_COOLDOWN_MAX_MS, DO_COOLDOWN_BASE_MS * doConsecutiveFailures);
+    doCooldownUntil = Date.now() + delay;
   }
 }
 
 function isDoInCooldown(now = Date.now()): boolean {
-  return now < doCooldownUntil;
+  if (now >= doCooldownUntil) {
+    doConsecutiveFailures = 0;
+    return false;
+  }
+  return true;
 }
 
 interface DbUserRow {
@@ -833,10 +842,18 @@ export default {
         return jsonOk({ ok: true, service: 'vibes-social' });
       }
 
-      // 0. Public Realtime Download Counter (GitHub high-water marks + instant live clicks)
+      // 0. Public Realtime Download Counter (edge-cached to absorb viral traffic spikes)
       if (path === '/v1/downloads' && request.method === 'GET') {
-        const stats = await getAndMaybeSyncDownloadStats(env, url.searchParams.get('sync') === '1');
-        return jsonOk(stats);
+        const forceSync = url.searchParams.get('sync') === '1';
+        const stats = await getAndMaybeSyncDownloadStats(env, forceSync);
+        return new Response(JSON.stringify(stats), {
+          status: 200,
+          headers: {
+            ...CORS_HEADERS,
+            'Content-Type': 'application/json',
+            'Cache-Control': forceSync ? 'no-store' : 'public, max-age=30, s-maxage=60',
+          },
+        });
       }
 
       if (path === '/v1/downloads/hit' && request.method === 'POST') {
@@ -874,7 +891,14 @@ export default {
       if (path.startsWith('/v1/jam/public/') && request.method === 'GET') {
         const rawCode = decodeURIComponent(path.slice('/v1/jam/public/'.length));
         const snap = await getPublicJamSnapshot(env, rawCode);
-        return jsonOk(snap);
+        return new Response(JSON.stringify(snap), {
+          status: 200,
+          headers: {
+            ...CORS_HEADERS,
+            'Content-Type': 'application/json',
+            'Cache-Control': 'public, max-age=5, s-maxage=5',
+          },
+        });
       }
 
       if ((path.startsWith('/jam/') || path.startsWith('/j/')) && request.method === 'GET') {
@@ -2489,5 +2513,26 @@ export default {
       const msg = err instanceof Error ? err.message : 'Internal server error';
       return jsonError(msg, 500);
     }
+  },
+
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    const now = Date.now();
+    ctx.waitUntil(
+      (async () => {
+        const cleanups = [
+          env.DB.prepare('DELETE FROM jam_rooms WHERE expires_at < ?').bind(now),
+          env.DB.prepare('DELETE FROM jam_room_members WHERE last_seen_at < ?').bind(now - JAM_MEMBER_STALE_MS * 4),
+          env.DB.prepare('DELETE FROM jam_room_events WHERE created_at < ?').bind(now - JAM_EVENT_RETENTION_MS),
+          env.DB.prepare('DELETE FROM join_requests WHERE expires_at < ?').bind(now),
+        ];
+        for (const stmt of cleanups) {
+          try {
+            await stmt.run();
+          } catch {
+            // Table may not exist yet or transient error; continue remaining cleanups
+          }
+        }
+      })()
+    );
   },
 };
