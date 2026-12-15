@@ -7,6 +7,10 @@
   import { navigationStore } from '../navigationStore.svelte';
   import { songContextMenu, songContextMenuStore } from '../songContextMenuStore.svelte';
   import { popItem } from '../popAction';
+  import { settings, THEMES } from '../settings.svelte';
+  import { cleanArtistName, parseDurationToSeconds } from '../utils';
+  import { renderReceiptCard, renderWeeklyRecapCard } from '../shareCards';
+  import ShareCardModal from './ShareCardModal.svelte';
   import TrackImage from './TrackImage.svelte';
   import PlayingEqualizer from './PlayingEqualizer.svelte';
   import type { UsageChartPoint, UsageRange } from '../recommendation/types';
@@ -16,6 +20,84 @@
   let hoveredIdx = $state<number | null>(null);
   let manualSyncing = $state(false);
   let chartSvgEl = $state<SVGSVGElement | null>(null);
+  let shareOpen = $state(false);
+  let shareTitle = $state('');
+  let shareFilename = $state('vibes-card.png');
+  let shareBlob = $state<Blob | null>(null);
+  let shareGenerating = $state(false);
+
+  function getAccentHex(): string {
+    return THEMES.find((t) => t.id === settings.accentTheme)?.bg ?? '#a855f7';
+  }
+
+  function inferVibeTag(topArtist: string, totalSecs: number): string {
+    if (totalSecs >= 20 * 3600) return 'All Day Heavy';
+    if (totalSecs >= 8 * 3600) return 'Main Character';
+    if (topArtist && topArtist.length > 0) return 'On Repeat';
+    return 'Fresh Wave';
+  }
+
+  async function openWeeklyRecapCard() {
+    shareTitle = 'Weekly Recap';
+    shareFilename = 'vibes-weekly-recap.png';
+    shareBlob = null;
+    shareGenerating = true;
+    shareOpen = true;
+    try {
+      const weekSeries = tasteProfile.getUsageChartSeries('week');
+      const topAff = Object.values(tasteProfile.artistAffinities).sort((a, b) => b.score - a.score)[0];
+      const topHist = [...tasteProfile.history].sort((a, b) => (b.playCount || 1) - (a.playCount || 1))[0];
+      const topArtist = topAff?.artist || (topHist ? cleanArtistName(topHist.song.artist) : 'Your Sound');
+      shareBlob = await renderWeeklyRecapCard({
+        userName: socialStore.displayName || googleAuthStore.status.user?.name || 'Listener',
+        accentHex: getAccentHex(),
+        weekSeconds: summary.weekSeconds,
+        monthSeconds: summary.monthSeconds,
+        activeDays: summary.activeDays,
+        dailyBars: weekSeries.map((p) => ({ label: p.label.slice(0, 1), seconds: p.seconds })),
+        topArtist,
+        topSong: topHist?.song ?? null,
+        vibeTag: inferVibeTag(topArtist, summary.weekSeconds),
+      });
+    } catch {
+      navigationStore.showToastNotification('Could not render recap', 1500, 'error');
+      shareOpen = false;
+    } finally {
+      shareGenerating = false;
+    }
+  }
+
+  async function openReceiptCard() {
+    const rangeLabel = selectedRange === 'week' ? 'This Week' : selectedRange === 'month' ? 'This Month' : 'All Time';
+    shareTitle = `Vibesify · ${rangeLabel}`;
+    shareFilename = `vibes-receipt-${selectedRange}.png`;
+    shareBlob = null;
+    shareGenerating = true;
+    shareOpen = true;
+    try {
+      const sorted = [...tasteProfile.history]
+        .sort((a, b) => (b.playCount || 1) - (a.playCount || 1) || b.playedAt - a.playedAt)
+        .slice(0, 10)
+        .map((h) => ({
+          song: h.song,
+          playCount: Math.max(1, h.playCount || 1),
+          durationSec: parseDurationToSeconds(h.song.duration || ''),
+        }));
+      const totalSecs = sorted.reduce((acc, t) => acc + t.durationSec * t.playCount, 0) || activeOption.seconds;
+      shareBlob = await renderReceiptCard({
+        userName: socialStore.displayName || googleAuthStore.status.user?.name || 'Guest',
+        accentHex: getAccentHex(),
+        rangeLabel,
+        tracks: sorted,
+        totalSeconds: totalSecs,
+      });
+    } catch {
+      navigationStore.showToastNotification('Could not render receipt', 1500, 'error');
+      shareOpen = false;
+    } finally {
+      shareGenerating = false;
+    }
+  }
 
   const summary = $derived(tasteProfile.getUsageTotals());
   const chartPoints = $derived(tasteProfile.getUsageChartSeries(selectedRange));
@@ -195,36 +277,66 @@
         <span>Settings</span>
       </button>
 
-      <button
-        type="button"
-        onclick={refreshAccountHistory}
-        disabled={manualSyncing}
-        class="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full bg-white/[0.04] hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-all cursor-pointer active:scale-95 disabled:opacity-60"
-        title="Sync usage and song history across your devices"
-      >
-        <svg
-          class="w-3.5 h-3.5 {manualSyncing ? 'animate-spin text-accent' : 'text-accent'}"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2.2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
+      <div class="flex items-center gap-1.5 flex-wrap justify-end">
+        <button
+          type="button"
+          onclick={openWeeklyRecapCard}
+          class="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full bg-accent/15 hover:bg-accent/25 text-accent transition-all cursor-pointer active:scale-95"
+          title="Share Weekly Recap story card"
         >
-          <polyline points="23 4 23 10 17 10"></polyline>
-          <polyline points="1 20 1 14 7 14"></polyline>
-          <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
-        </svg>
-        <span>
-          {#if manualSyncing}
-            Syncing…
-          {:else if googleAuthStore.status.signed_in}
-            Account Synced
-          {:else}
-            Cloud Sync
-          {/if}
-        </span>
-      </button>
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path>
+            <polyline points="16 6 12 2 8 6"></polyline>
+            <line x1="12" y1="2" x2="12" y2="15"></line>
+          </svg>
+          <span>Recap</span>
+        </button>
+
+        <button
+          type="button"
+          onclick={openReceiptCard}
+          class="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full bg-white/[0.06] hover:bg-white/[0.11] text-neutral-200 hover:text-white transition-all cursor-pointer active:scale-95"
+          title="Share top tracks receipt card"
+        >
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 2v20l3-2 3 2 2-2 2 2 3-2 3 2V2l-3 2-3-2-2 2-2-2-3 2-3-2z"></path>
+            <line x1="8" y1="9" x2="16" y2="9"></line>
+            <line x1="8" y1="13" x2="16" y2="13"></line>
+          </svg>
+          <span>Receipt</span>
+        </button>
+
+        <button
+          type="button"
+          onclick={refreshAccountHistory}
+          disabled={manualSyncing}
+          class="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full bg-white/[0.04] hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-all cursor-pointer active:scale-95 disabled:opacity-60"
+          title="Sync usage and song history across your devices"
+        >
+          <svg
+            class="w-3.5 h-3.5 {manualSyncing ? 'animate-spin text-accent' : 'text-accent'}"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <polyline points="1 20 1 14 7 14"></polyline>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+          </svg>
+          <span class="hidden sm:inline">
+            {#if manualSyncing}
+              Syncing…
+            {:else if googleAuthStore.status.signed_in}
+              Account Synced
+            {:else}
+              Cloud Sync
+            {/if}
+          </span>
+        </button>
+      </div>
     </div>
 
     <!-- Top Switchable Metric Header (All Time · This Week · This Month) -->
@@ -641,3 +753,14 @@
     </div>
   </div>
 </div>
+
+<ShareCardModal
+  open={shareOpen}
+  title={shareTitle}
+  filename={shareFilename}
+  blob={shareBlob}
+  isGenerating={shareGenerating}
+  onClose={() => {
+    shareOpen = false;
+  }}
+/>

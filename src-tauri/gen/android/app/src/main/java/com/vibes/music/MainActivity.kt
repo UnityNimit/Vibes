@@ -28,7 +28,10 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.app.ActivityCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
+import java.io.File
+import java.io.FileOutputStream
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.credentials.ClearCredentialStateRequest
@@ -60,6 +63,38 @@ class MainActivity : TauriActivity() {
         @Volatile
         var isActivityForeground: Boolean = false
         private var pendingJamAction: Pair<String, String>? = null
+        private var pendingDeepLinkUrl: String? = null
+
+        fun deliverDeepLink(url: String) {
+            val webView = activeWebView?.get()
+            if (webView == null) {
+                pendingDeepLinkUrl = url
+                return
+            }
+            val quoted = JSONObject.quote(url)
+            webView.post {
+                webView.evaluateJavascript(
+                    "(function(){ if (window.__onAndroidDeepLink) { window.__onAndroidDeepLink($quoted); return 'ok'; } return 'pending'; })()"
+                ) { res ->
+                    if (res == null || !res.contains("ok")) {
+                        pendingDeepLinkUrl = url
+                    }
+                }
+            }
+        }
+
+        fun deliverWidgetReactionIfAlive(emoji: String, friendSub: String, friendName: String) {
+            val webView = activeWebView?.get() ?: return
+            val eQ = JSONObject.quote(emoji)
+            val sQ = JSONObject.quote(friendSub)
+            val nQ = JSONObject.quote(friendName)
+            webView.post {
+                webView.evaluateJavascript(
+                    "window.__onAndroidWidgetReaction && window.__onAndroidWidgetReaction($eQ, $sQ, $nQ);",
+                    null
+                )
+            }
+        }
 
         fun sendMediaCommand(action: String, arg: Double? = null) {
             val webView = activeWebView?.get() ?: return
@@ -144,6 +179,7 @@ class MainActivity : TauriActivity() {
         super.onCreate(savedInstanceState)
         handleIncomingOAuthIntent(intent)
         handleIncomingJamIntent(intent)
+        handleIncomingDeepLinkIntent(intent)
         setupHighestRefreshRate()
         setupPermanentStatusBar()
 
@@ -268,6 +304,10 @@ class MainActivity : TauriActivity() {
                 pendingJamAction = null
                 mainHandler.postDelayed({ sendJamAction(act, reqId) }, 350)
             }
+            pendingDeepLinkUrl?.let { url ->
+                pendingDeepLinkUrl = null
+                mainHandler.postDelayed({ deliverDeepLink(url) }, 450)
+            }
         } catch (t: Throwable) {
             android.util.Log.w("MainActivity", "onWebViewCreate settings error", t)
         }
@@ -278,6 +318,7 @@ class MainActivity : TauriActivity() {
         setIntent(intent)
         handleIncomingOAuthIntent(intent)
         handleIncomingJamIntent(intent)
+        handleIncomingDeepLinkIntent(intent)
     }
 
     override fun onResume() {
@@ -489,6 +530,81 @@ class MainActivity : TauriActivity() {
             (context as? Activity)?.runOnUiThread {
                 (context as? Activity)?.moveTaskToBack(true)
             }
+        }
+
+        @JavascriptInterface
+        fun shareImageBase64(base64Png: String, title: String): Boolean {
+            return try {
+                val bytes = Base64.decode(base64Png, Base64.DEFAULT)
+                val dir = File(context.cacheDir, "shared_cards").apply { mkdirs() }
+                val cutoff = System.currentTimeMillis() - 3_600_000L
+                dir.listFiles()?.forEach { f ->
+                    if (f.lastModified() < cutoff) f.delete()
+                }
+                val file = File(dir, "vibes_${System.currentTimeMillis()}.png")
+                FileOutputStream(file).use { out ->
+                    out.write(bytes)
+                    out.flush()
+                }
+                val uri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    file
+                )
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "image/png"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_TEXT, title)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(shareIntent, title.ifBlank { "Share Vibes Card" }).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(chooser)
+                true
+            } catch (t: Throwable) {
+                android.util.Log.w("MainActivity", "shareImageBase64 error", t)
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun updateWidgetState(json: String) {
+            try {
+                val prefs = context.getSharedPreferences(VibesFriendWidget.PREFS_NAME, Context.MODE_PRIVATE)
+                prefs.edit().putString(VibesFriendWidget.KEY_STATE_JSON, json).apply()
+                VibesFriendWidget.refreshAll(context.applicationContext)
+            } catch (t: Throwable) {
+                android.util.Log.w("MainActivity", "updateWidgetState error", t)
+            }
+        }
+
+        @JavascriptInterface
+        fun consumePendingDeepLink(): String {
+            val pending = pendingDeepLinkUrl ?: return ""
+            pendingDeepLinkUrl = null
+            return pending
+        }
+
+        @JavascriptInterface
+        fun consumePendingWidgetReaction(): String {
+            val prefs = context.getSharedPreferences(VibesFriendWidget.PREFS_NAME, Context.MODE_PRIVATE)
+            val raw = prefs.getString(VibesFriendWidget.KEY_PENDING_REACTION, "") ?: ""
+            if (raw.isNotBlank()) {
+                prefs.edit().remove(VibesFriendWidget.KEY_PENDING_REACTION).apply()
+            }
+            return raw
+        }
+    }
+
+    private fun handleIncomingDeepLinkIntent(incoming: Intent?) {
+        val data = incoming?.data ?: return
+        if (data.scheme?.equals("vibes", ignoreCase = true) == true &&
+            data.host?.equals("jam", ignoreCase = true) == true
+        ) {
+            val url = data.toString()
+            incoming.data = null
+            deliverDeepLink(url)
         }
     }
 

@@ -97,6 +97,8 @@ class PlayerState {
   private lastSyncedStateAt = 0;
   private playRequestId = 0;
   private loadedSongId: string | null = null;
+  private discordSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  discordJamInfoProvider: (() => { code: string | null; peerCount: number; jamUrl: string | null }) | null = null;
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -144,6 +146,22 @@ class PlayerState {
       });
 
       window.addEventListener('vibes:network-online', onNetworkOnline);
+
+      window.addEventListener('vibes:video-quality-changed', () => {
+        this.videoHighlightCache.clear();
+        this.pendingVideoHighlight.clear();
+        if (settings.videoQuality === 'off') {
+          this.videoHighlight = null;
+          this.isLoadingVideoHighlight = false;
+        } else if (this.currentSong && settings.experimentalUi) {
+          this.videoHighlight = null;
+          void this.ensureVideoHighlightLoaded(this.currentSong);
+        }
+      });
+
+      window.addEventListener('vibes:discord-rpc-changed', () => {
+        this.scheduleDiscordPresenceSync();
+      });
 
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible' && this.audio) {
@@ -1130,6 +1148,7 @@ class PlayerState {
     if (!this.jamDelegate?.isGuest() && this.onPlaybackChange) {
       this.onPlaybackChange('pause', { position: 0 });
     }
+    this.scheduleDiscordPresenceSync();
   }
 
   seek(seconds: number, fromSync = false) {
@@ -1568,7 +1587,12 @@ class PlayerState {
 
   async ensureVideoHighlightLoaded(targetSong?: Song): Promise<void> {
     const song = targetSong ?? this.currentSong;
-    if (!song || !song.id || !settings.experimentalUi) return;
+    if (!song || !song.id || !settings.experimentalUi || settings.videoQuality === 'off') {
+      if (this.currentSong?.id === song?.id && settings.videoQuality === 'off') {
+        this.videoHighlight = null;
+      }
+      return;
+    }
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
     const cached = this.videoHighlightCache.get(song.id);
@@ -1854,6 +1878,7 @@ class PlayerState {
           console.error('[AndroidMediaBridge] Notification state update failed:', err);
         }
       }
+      this.scheduleDiscordPresenceSync();
       return;
     }
 
@@ -1924,6 +1949,72 @@ class PlayerState {
         console.error('[AndroidMediaBridge] Notification update failed:', err);
       }
     }
+
+    this.scheduleDiscordPresenceSync();
+  }
+
+  scheduleDiscordPresenceSync() {
+    if (typeof window === 'undefined' || !(window as any).__TAURI_INTERNALS__) return;
+    if (this.discordSyncTimer) clearTimeout(this.discordSyncTimer);
+    this.discordSyncTimer = setTimeout(() => {
+      this.discordSyncTimer = null;
+      void this.pushDiscordPresence();
+    }, 180);
+  }
+
+  private async pushDiscordPresence() {
+    if (typeof window === 'undefined' || !(window as any).__TAURI_INTERNALS__) return;
+    // Skip on mobile platforms
+    if ((window as any).AndroidMediaNotification) return;
+
+    if (!settings.discordRpcEnabled || !this.currentSong) {
+      try {
+        await invoke('discord_clear_presence');
+        settings.discordStatusText = settings.discordRpcEnabled ? 'Idle' : 'Off';
+      } catch {}
+      return;
+    }
+
+    let durationSec = this.duration || 0;
+    if (!durationSec && this.currentSong.duration) {
+      durationSec = parseDurationToSeconds(this.currentSong.duration);
+    }
+    const cleanTitle = (this.currentSong.title || 'Vibes').trim();
+    const cleanArtist = cleanArtistName(
+      this.currentSong.artist,
+      this.currentSong.title,
+      this.currentSong.album
+    );
+    const jamInfo = this.discordJamInfoProvider?.() ?? { code: null, peerCount: 0, jamUrl: null };
+    const thumbUrl = (this.currentSong.thumb || '').startsWith('http')
+      ? this.currentSong.thumb
+      : null;
+
+    try {
+      const res = await invoke<{ supported: boolean; connected: boolean; configured: boolean; message: string }>(
+        'discord_update_presence',
+        {
+          payload: {
+            enabled: true,
+            client_id: settings.discordClientId.trim() || null,
+            title: cleanTitle,
+            artist: cleanArtist,
+            album: this.currentSong.album || null,
+            thumb_url: thumbUrl,
+            is_playing: this.isPlaying,
+            elapsed_secs: Math.max(0, this.currentTime || 0),
+            duration_secs: Math.max(0, durationSec),
+            jam_code: jamInfo.code,
+            jam_url: jamInfo.jamUrl,
+            peer_count: jamInfo.peerCount || null,
+            app_url: 'https://github.com/UnityNimit/Vibes',
+          },
+        }
+      );
+      if (res?.supported) {
+        settings.discordStatusText = res.message || (res.connected ? 'Connected' : 'Disconnected');
+      }
+    } catch {}
   }
 }
 

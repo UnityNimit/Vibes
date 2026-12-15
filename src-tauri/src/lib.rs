@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod cache;
+pub mod discord_rpc;
 pub mod drive_sync;
 pub mod library;
 pub mod lyrics;
@@ -507,6 +508,27 @@ async fn get_google_auth_proof() -> Result<GoogleAuthProof, String> {
     auth::get_google_auth_proof().await
 }
 
+#[tauri::command]
+fn set_media_quality(audio_quality: String, video_quality: String) -> (String, String) {
+    youtube::set_media_quality(&audio_quality, &video_quality)
+}
+
+#[tauri::command]
+async fn discord_update_presence(
+    payload: discord_rpc::DiscordActivityPayload,
+) -> Result<discord_rpc::DiscordRpcStatus, String> {
+    tokio::task::spawn_blocking(move || discord_rpc::update_presence(payload))
+        .await
+        .map_err(|e| format!("Discord task error: {}", e))
+}
+
+#[tauri::command]
+async fn discord_clear_presence() -> Result<discord_rpc::DiscordRpcStatus, String> {
+    tokio::task::spawn_blocking(discord_rpc::clear_presence)
+        .await
+        .map_err(|e| format!("Discord task error: {}", e))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -592,6 +614,9 @@ pub fn run() {
             google_sync_now,
             get_social_api_url,
             get_google_auth_proof,
+            set_media_quality,
+            discord_update_presence,
+            discord_clear_presence,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

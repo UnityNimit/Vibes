@@ -3,7 +3,9 @@
   import { invoke } from '@tauri-apps/api/core';
   import { isMobile } from '../platform';
   import { player } from '../player.svelte';
-  import { settings } from '../settings.svelte';
+  import { settings, THEMES } from '../settings.svelte';
+  import { renderLyricCard } from '../shareCards';
+  import ShareCardModal from './ShareCardModal.svelte';
   import { playlistStore } from '../playlistStore.svelte';
   import { likedStore } from '../likedStore.svelte';
   import { savedStore } from '../savedStore.svelte';
@@ -45,6 +47,30 @@
   let isCreatingPlaylist = $state(false);
   let newPlaylistInput = $state('');
   let isMobileMorphSettled = $state(false);
+  let lyricShareOpen = $state(false);
+  let lyricShareBlob = $state<Blob | null>(null);
+  let lyricShareGenerating = $state(false);
+
+  async function openLyricShareCard(rawText: string) {
+    const clean = (rawText || '').trim();
+    if (!clean || !player.currentSong) return;
+    lyricShareBlob = null;
+    lyricShareGenerating = true;
+    lyricShareOpen = true;
+    try {
+      const accentHex = THEMES.find((t) => t.id === settings.accentTheme)?.bg ?? '#a855f7';
+      lyricShareBlob = await renderLyricCard({
+        lyricText: clean,
+        song: player.currentSong,
+        accentHex,
+      });
+    } catch {
+      navigationStore.showToastNotification('Could not render lyric card', 1500, 'error');
+      lyricShareOpen = false;
+    } finally {
+      lyricShareGenerating = false;
+    }
+  }
 
   let mobileVideoEnabled = $derived(
     settings.experimentalUi &&
@@ -1473,9 +1499,18 @@
             >
               {#if player.parsedLyrics.length > 0}
                 {#each player.parsedLyrics as line, i}
+                  <!-- svelte-ignore a11y_click_events_have_key_events -->
+                  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
                   <p
                     data-lyric-index={i}
-                    class="w-full px-3 py-1.5 text-center leading-relaxed transition-[color,opacity] duration-300 text-sm font-normal tracking-wide select-none pointer-events-none {player.activeLyricIndex === i ? 'text-white opacity-100 [text-shadow:0_2px_12px_rgba(255,255,255,0.45)]' : 'text-white/35 opacity-70'}"
+                    onclick={(e) => {
+                      const txt = line.text.trim();
+                      if (!txt) return;
+                      e.stopPropagation();
+                      void openLyricShareCard(txt);
+                    }}
+                    title={line.text.trim() ? 'Tap to create lyric card' : undefined}
+                    class="w-full px-3 py-1.5 text-center leading-relaxed transition-[color,opacity,transform] duration-300 text-sm font-normal tracking-wide select-none {line.text.trim() ? 'pointer-events-auto cursor-pointer hover:text-white/90 active:scale-[0.98]' : 'pointer-events-none'} {player.activeLyricIndex === i ? 'text-white opacity-100 [text-shadow:0_2px_12px_rgba(255,255,255,0.45)]' : 'text-white/35 opacity-70'}"
                   >
                     {line.text.trim() || '• • •'}
                   </p>
@@ -1861,9 +1896,18 @@
             >
               {#if player.parsedLyrics.length > 0}
                 {#each player.parsedLyrics as line, i}
+                  <!-- svelte-ignore a11y_click_events_have_key_events -->
+                  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
                   <p
                     data-lyric-index={i}
-                    class="w-full max-w-sm sm:max-w-md px-3 py-1.5 text-center leading-relaxed transition-[color,opacity] duration-300 text-sm sm:text-base font-normal tracking-wide select-none pointer-events-none {player.activeLyricIndex === i ? 'text-white opacity-100 [text-shadow:0_2px_12px_rgba(255,255,255,0.45)]' : 'text-white/35 opacity-70'}"
+                    onclick={(e) => {
+                      const txt = line.text.trim();
+                      if (!txt) return;
+                      e.stopPropagation();
+                      void openLyricShareCard(txt);
+                    }}
+                    title={line.text.trim() ? 'Click to create lyric card' : undefined}
+                    class="w-full max-w-sm sm:max-w-md px-3 py-1.5 text-center leading-relaxed transition-[color,opacity,transform] duration-300 text-sm sm:text-base font-normal tracking-wide select-none {line.text.trim() ? 'pointer-events-auto cursor-pointer hover:text-white/90 active:scale-[0.98]' : 'pointer-events-none'} {player.activeLyricIndex === i ? 'text-white opacity-100 [text-shadow:0_2px_12px_rgba(255,255,255,0.45)]' : 'text-white/35 opacity-70'}"
                   >
                     {line.text.trim() || '• • •'}
                   </p>
@@ -2020,6 +2064,17 @@
   {/if}
 </div>
 {/if}
+
+<ShareCardModal
+  open={lyricShareOpen}
+  title={player.currentSong?.title ? `Lyric · ${player.currentSong.title}` : 'Lyric Card'}
+  filename="vibes-lyric-card.png"
+  blob={lyricShareBlob}
+  isGenerating={lyricShareGenerating}
+  onClose={() => {
+    lyricShareOpen = false;
+  }}
+/>
 
 <style>
   @keyframes marquee {

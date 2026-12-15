@@ -1,6 +1,8 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
-  import { settings, THEMES } from '../settings.svelte';
+  import { isMobile } from '../platform';
+  import { settings, THEMES, AUDIO_QUALITY_OPTIONS, VIDEO_QUALITY_OPTIONS } from '../settings.svelte';
+  import { rewardsStore, BG_PATTERN_REWARDS } from '../rewardsStore.svelte';
   import { savedStore } from '../savedStore.svelte';
   import { googleAuthStore } from '../googleAuthStore.svelte';
   import { socialStore } from '../socialStore.svelte';
@@ -21,6 +23,8 @@
   let isClearing = $state(false);
   let avatarFailed = $state(false);
   let bgPermStatus = $state<BgPermStatus | null>(null);
+  let showDiscordIdInput = $state(false);
+  const isMobileView = isMobile();
 
   function refreshBgPermissionStatus() {
     if (typeof window === 'undefined') return;
@@ -283,6 +287,179 @@
         {/each}
       </div>
     </div>
+
+    <!-- Setting Row: Song Audio Quality -->
+    <div class="py-2.5 min-h-10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 w-full">
+      <div class="flex flex-col gap-0.5 min-w-0">
+        <span class="text-sm font-medium text-white">Song Quality</span>
+        <span class="text-xs text-neutral-500">
+          {AUDIO_QUALITY_OPTIONS.find((o) => o.id === settings.audioQuality)?.hint || 'Best available adaptive stream'}
+        </span>
+      </div>
+
+      <div class="flex items-center gap-1.5 flex-wrap">
+        {#each AUDIO_QUALITY_OPTIONS as opt (opt.id)}
+          {@const active = settings.audioQuality === opt.id}
+          <button
+            type="button"
+            onclick={() => {
+              settings.setAudioQuality(opt.id);
+              navigationStore.showToastNotification(`Audio • ${opt.label}`, 1200, 'accent');
+            }}
+            class="px-3 py-1.5 rounded-full text-xs font-medium transition-all cursor-pointer active:scale-95 {active
+              ? 'bg-accent text-accent-contrast shadow-sm'
+              : 'bg-white/[0.06] text-neutral-300 hover:bg-white/[0.11] hover:text-white'}"
+          >
+            {opt.label}
+          </button>
+        {/each}
+      </div>
+    </div>
+
+    <!-- Setting Row: Background Video Quality -->
+    <div class="py-2.5 min-h-10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 w-full">
+      <div class="flex flex-col gap-0.5 min-w-0">
+        <span class="text-sm font-medium text-white">Background Video Quality</span>
+        <span class="text-xs text-neutral-500">Ambient music video resolution in Now Playing</span>
+      </div>
+
+      <div class="flex items-center gap-1.5 flex-wrap">
+        {#each VIDEO_QUALITY_OPTIONS as opt (opt.id)}
+          {@const active = settings.videoQuality === opt.id}
+          <button
+            type="button"
+            onclick={() => {
+              settings.setVideoQuality(opt.id);
+              navigationStore.showToastNotification(`Video • ${opt.label}`, 1200, 'accent');
+            }}
+            class="px-2.5 py-1.5 rounded-full text-xs font-medium transition-all cursor-pointer active:scale-95 {active
+              ? 'bg-accent text-accent-contrast shadow-sm'
+              : 'bg-white/[0.06] text-neutral-300 hover:bg-white/[0.11] hover:text-white'}"
+          >
+            {opt.label}
+          </button>
+        {/each}
+      </div>
+    </div>
+
+    <!-- Setting Row: Invite Reward — Custom Background Patterns -->
+    <div class="py-2.5 flex flex-col gap-2.5 w-full">
+      <div class="flex items-center justify-between gap-3">
+        <div class="flex flex-col gap-0.5 min-w-0">
+          <span class="text-sm font-medium text-white">Background Pattern</span>
+          <span class="text-xs text-neutral-500">
+            Invite friends to unlock custom AMOLED textures ({rewardsStore.friendCount} {rewardsStore.friendCount === 1 ? 'friend' : 'friends'})
+          </span>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+        {#each BG_PATTERN_REWARDS as pat (pat.id)}
+          {@const unlocked = rewardsStore.isPatternUnlocked(pat.id)}
+          {@const active = settings.bgPattern === pat.id}
+          <button
+            type="button"
+            onclick={() => {
+              if (!unlocked) {
+                navigationStore.showToastNotification(
+                  `Unlock with: ${rewardsStore.getRequirementLabel(pat.requiredFriends, pat.allowSentInvite)}`,
+                  1600,
+                  'neutral'
+                );
+                return;
+              }
+              settings.setBgPattern(pat.id);
+              navigationStore.showToastNotification(`Pattern • ${pat.label}`, 1200, 'accent');
+            }}
+            class="flex flex-col items-center gap-1.5 p-2 rounded-2xl transition-all cursor-pointer active:scale-95 flex-shrink-0 w-[86px] {active
+              ? 'bg-accent/18'
+              : 'bg-[#0e0e13] hover:bg-[#16161e]'} {unlocked ? '' : 'opacity-55'}"
+          >
+            <div
+              class="w-full h-10 rounded-xl bg-black relative overflow-hidden flex items-center justify-center"
+              style={pat.id === 'dots'
+                ? 'background-image: radial-gradient(rgba(255,255,255,0.28) 1px, transparent 1px); background-size: 9px 9px;'
+                : pat.id === 'stripes'
+                  ? 'background-image: repeating-linear-gradient(-45deg, rgba(255,255,255,0.16) 0px, rgba(255,255,255,0.16) 1px, transparent 1px, transparent 8px);'
+                  : pat.id === 'grid'
+                    ? 'background-image: linear-gradient(rgba(255,255,255,0.16) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.16) 1px, transparent 1px); background-size: 12px 12px;'
+                    : pat.id === 'grain'
+                      ? 'background-image: radial-gradient(rgba(255,255,255,0.22) 0.8px, transparent 0.8px), radial-gradient(var(--accent-subtle) 1px, transparent 1px); background-size: 6px 6px, 11px 11px;'
+                      : ''}
+            >
+              {#if !unlocked}
+                <svg class="w-3.5 h-3.5 text-neutral-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect width="14" height="10" x="5" y="11" rx="2" />
+                  <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                </svg>
+              {:else if active}
+                <span class="w-2 h-2 rounded-full bg-accent shadow-sm"></span>
+              {/if}
+            </div>
+            <span class="text-[11px] font-medium truncate w-full text-center {active ? 'text-accent' : 'text-neutral-200'}">
+              {pat.label}
+            </span>
+            {#if !unlocked}
+              <span class="text-[9px] text-neutral-500 truncate w-full text-center -mt-1">
+                {rewardsStore.getRequirementLabel(pat.requiredFriends, pat.allowSentInvite)}
+              </span>
+            {/if}
+          </button>
+        {/each}
+      </div>
+    </div>
+
+    <!-- Setting Row: Discord Rich Presence (Desktop Only) -->
+    {#if !isMobileView}
+      <div class="py-2.5 flex flex-col gap-2 w-full">
+        <div class="min-h-10 flex items-center justify-between gap-6 w-full">
+          <div class="flex flex-col gap-0.5 min-w-0">
+            <span class="text-sm font-medium text-white">Discord Rich Presence</span>
+            <span class="text-xs text-neutral-500 truncate">
+              {settings.discordStatusText || (settings.discordClientId ? 'Show live song & Jam link on Discord' : 'Needs Discord App ID · Tap Configure')}
+            </span>
+          </div>
+
+          <div class="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onclick={() => (showDiscordIdInput = !showDiscordIdInput)}
+              class="h-7 px-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.11] text-[11px] font-medium text-neutral-300 hover:text-white transition-colors cursor-pointer"
+            >
+              {showDiscordIdInput ? 'Done' : 'Configure'}
+            </button>
+            <SquishSwitch
+              checked={settings.discordRpcEnabled}
+              onChange={(val) => {
+                settings.setDiscordRpcEnabled(val);
+                navigationStore.showToastNotification(
+                  val ? 'Discord Presence on' : 'Discord Presence off',
+                  1300,
+                  val ? 'accent' : 'neutral'
+                );
+              }}
+              ariaLabel="Toggle Discord Rich Presence"
+              width={50}
+              height={26}
+              radius={13}
+              speed={55}
+              stretch={40}
+              hoverScale={1.04}
+            />
+          </div>
+        </div>
+
+        {#if showDiscordIdInput}
+          <input
+            type="text"
+            value={settings.discordClientId}
+            oninput={(e) => settings.setDiscordClientId((e.currentTarget as HTMLInputElement).value)}
+            placeholder="Discord Application ID (18 digits from Discord Developer Portal)"
+            class="w-full max-w-md bg-white/[0.06] focus:bg-white/[0.1] rounded-xl px-3.5 py-2 text-xs text-white placeholder:text-neutral-500 focus:outline-none font-mono transition-colors"
+          />
+        {/if}
+      </div>
+    {/if}
 
     <!-- Setting Row: Android Background Playback & Battery Protection -->
     {#if bgPermStatus?.isAndroid}

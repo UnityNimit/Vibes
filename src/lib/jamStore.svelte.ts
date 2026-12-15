@@ -298,6 +298,17 @@ class JamStore {
         }
       };
 
+      player.discordJamInfoProvider = () => {
+        if (this.status === 'connected' && this.roomCode) {
+          return {
+            code: this.roomCode,
+            peerCount: this.peerCount || this.members.length || 1,
+            jamUrl: this.getShareUrl(this.roomCode),
+          };
+        }
+        return { code: null, peerCount: 0, jamUrl: null };
+      };
+
       const onNetOnline = () => {
         this.scheduleSignalNetworkReconnect();
       };
@@ -736,6 +747,7 @@ class JamStore {
         this.updateHostMemberList();
         this.startHostHeartbeat();
         this.startSignalKeepalive();
+        player.scheduleDiscordPresenceSync();
         finish(true);
       };
 
@@ -874,6 +886,7 @@ class JamStore {
         this.peerCount = 1;
         this.updateHostMemberList();
         this.startHostHeartbeat();
+        player.scheduleDiscordPresenceSync();
         finish(code);
       });
 
@@ -1016,6 +1029,7 @@ class JamStore {
 
     this.members = list;
     this.peerCount = list.length;
+    player.scheduleDiscordPresenceSync();
     this.broadcast({
       type: 'MEMBER_LIST',
       members: list,
@@ -1124,6 +1138,7 @@ class JamStore {
 
       this.startHostHeartbeat();
       void this.runEdgeRoomWaitLoop(cfg, code, myEpoch, 'host');
+      player.scheduleDiscordPresenceSync();
       return true;
     } catch {
       return false;
@@ -1187,6 +1202,7 @@ class JamStore {
         this.members = data.members;
         this.peerCount = data.members.length;
       }
+      player.scheduleDiscordPresenceSync();
 
       if (data.state && data.state.song) {
         const ageSec =
@@ -1294,6 +1310,7 @@ class JamStore {
         if (Array.isArray(data.members) && data.members.length > 0) {
           this.members = data.members;
           this.peerCount = data.members.length;
+          player.scheduleDiscordPresenceSync();
         }
 
         let appliedPlaybackEvent = false;
@@ -1488,6 +1505,7 @@ class JamStore {
                 }));
               }
               this.startPingInterval();
+              player.scheduleDiscordPresenceSync();
               // Ask host in case proactive push was missed, while deduping response cleanly
               setTimeout(() => {
                 if (myEpoch === this.joinEpoch && this.status === 'connected' && (isReconnect || !this.lastStateSyncSongId)) {
@@ -1608,6 +1626,7 @@ class JamStore {
           if (myEpoch !== this.joinEpoch) return finish(false);
           this.status = 'connected';
           this.peerCount = 2;
+          player.scheduleDiscordPresenceSync();
 
           // Send Google / Guest identity info to Host
           const me = this.getLocalIdentity();
@@ -1731,6 +1750,7 @@ class JamStore {
     } else if (msg.type === 'MEMBER_LIST') {
       this.members = msg.members;
       this.peerCount = msg.members.length;
+      player.scheduleDiscordPresenceSync();
     }
   }
 
@@ -2141,6 +2161,12 @@ class JamStore {
     this.errorMessage = '';
     this.isHostingAction = false;
     this.isJoiningAction = false;
+    player.scheduleDiscordPresenceSync();
+  }
+
+  getShareUrl(code: string = this.roomCode): string {
+    const clean = (code || '').trim().toUpperCase();
+    return clean ? `https://vibes-social.vibes-music.workers.dev/jam/${encodeURIComponent(clean)}` : 'https://vibes-social.vibes-music.workers.dev';
   }
 
   async startHostFromUi(): Promise<string | null> {

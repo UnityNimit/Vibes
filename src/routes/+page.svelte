@@ -26,6 +26,7 @@
   import { player } from '$lib/player.svelte';
   import { settings } from '$lib/settings.svelte';
   import { playlistStore } from '$lib/playlistStore.svelte';
+  import { jamStore } from '$lib/jamStore.svelte';
 
   type Tab = 'search' | 'liked' | 'saved' | 'playlists' | 'jam' | 'settings' | 'history' | 'now_playing';
 
@@ -66,6 +67,26 @@
         navigationStore.toggleNowPlaying();
       }
     };
+    const handleJamDeepLink = (rawUrl: string) => {
+      const clean = (rawUrl || '').trim();
+      const match = clean.match(/^vibes:\/\/jam\/([A-Za-z0-9]{4,8})/i);
+      if (!match) return;
+      const code = match[1].toUpperCase();
+      navigationStore.recordTab('jam');
+      void jamStore.joinFromDraftUi(code);
+    };
+    (window as any).__onAndroidDeepLink = handleJamDeepLink;
+    const bridge = (window as any).AndroidMediaNotification;
+    if (bridge?.consumePendingDeepLink) {
+      try {
+        const pendingUrl = bridge.consumePendingDeepLink();
+        if (pendingUrl) {
+          setTimeout(() => handleJamDeepLink(pendingUrl), 450);
+        }
+      } catch {
+        // ignore
+      }
+    }
     window.addEventListener('vibes:close-mobile-player', onCloseMobilePlayer);
     return () => {
       window.removeEventListener('vibes:close-mobile-player', onCloseMobilePlayer);

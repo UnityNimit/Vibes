@@ -500,6 +500,84 @@ html.is-mobile[data-experimental-ui="true"] main .overflow-y-auto.pb-28 {
   }
 }
 
+/* ==========================================================================
+   INVITE REWARD: CUSTOM APP BACKGROUND PATTERNS (AMOLED-safe GPU overlays)
+   ========================================================================== */
+html[data-bg-pattern]::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+  opacity: 0.9;
+}
+
+html[data-bg-pattern="dots"]::after {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.085) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+html[data-bg-pattern="stripes"]::after {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.04) 0px,
+    rgba(255, 255, 255, 0.04) 1px,
+    transparent 1px,
+    transparent 14px
+  );
+}
+
+html[data-bg-pattern="grid"]::after {
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.042) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.042) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+html[data-bg-pattern="grain"]::after {
+  background-image:
+    radial-gradient(rgba(255, 255, 255, 0.055) 0.7px, transparent 0.7px),
+    radial-gradient(var(--accent-subtle) 0.9px, transparent 0.9px);
+  background-size: 11px 11px, 19px 19px;
+  background-position: 0 0, 5px 8px;
+}
+
+/* ==========================================================================
+   INVITE REWARD: CUSTOM LIVE JAM ROOM CARDS
+   ========================================================================== */
+.vibes-room-card-aurora {
+  background:
+    radial-gradient(120% 100% at 0% 0%, color-mix(in srgb, var(--accent) 34%, transparent), transparent 62%),
+    radial-gradient(110% 120% at 100% 100%, rgba(56, 189, 248, 0.24), transparent 60%),
+    linear-gradient(140deg, #12121b 0%, #0b0e14 55%, #0e0c18 100%);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.vibes-room-card-neon {
+  background:
+    radial-gradient(95% 95% at 10% 10%, rgba(168, 85, 247, 0.34), transparent 62%),
+    radial-gradient(100% 90% at 95% 100%, rgba(236, 72, 153, 0.28), transparent 58%),
+    linear-gradient(155deg, #140f1d 0%, #0c0c13 60%, #150e18 100%);
+  box-shadow: 0 18px 48px rgba(168, 85, 247, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+
+.vibes-room-card-frost {
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.04) 55%, rgba(148, 163, 184, 0.09) 100%);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+.vibes-room-card-ember {
+  background:
+    radial-gradient(110% 100% at 85% 5%, rgba(249, 115, 22, 0.32), transparent 60%),
+    radial-gradient(110% 100% at 10% 100%, rgba(239, 68, 68, 0.24), transparent 60%),
+    linear-gradient(145deg, #18100d 0%, #0f0b0c 58%, #160d0e 100%);
+  box-shadow: 0 18px 48px rgba(239, 68, 68, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+
 
 
 

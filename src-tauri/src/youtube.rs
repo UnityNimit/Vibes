@@ -17,6 +17,76 @@ static STREAM_CACHE: LazyLock<RwLock<HashMap<String, (String, Instant)>>> =
 static VIDEO_HIGHLIGHT_CACHE: LazyLock<RwLock<HashMap<String, (Option<SongVideoHighlight>, Instant)>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
+static PREFERRED_AUDIO_QUALITY: LazyLock<RwLock<String>> =
+    LazyLock::new(|| RwLock::new("auto".to_string()));
+
+static PREFERRED_VIDEO_QUALITY: LazyLock<RwLock<String>> =
+    LazyLock::new(|| RwLock::new("auto".to_string()));
+
+fn normalize_audio_quality(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "low" | "64" | "64k" => "low",
+        "standard" | "medium" | "128" | "128k" => "standard",
+        "high" | "best" | "256" | "256k" => "high",
+        _ => "auto",
+    }
+}
+
+fn normalize_video_quality(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "off" | "none" | "disabled" => "off",
+        "360" | "360p" | "low" => "360p",
+        "480" | "480p" | "medium" | "balanced" => "480p",
+        "720" | "720p" | "hd" | "high" => "720p",
+        "1080" | "1080p" | "fhd" | "ultra" => "1080p",
+        _ => "auto",
+    }
+}
+
+pub fn get_audio_quality() -> String {
+    PREFERRED_AUDIO_QUALITY
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| "auto".to_string())
+}
+
+pub fn get_video_quality() -> String {
+    PREFERRED_VIDEO_QUALITY
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| "auto".to_string())
+}
+
+pub fn set_media_quality(audio_quality: &str, video_quality: &str) -> (String, String) {
+    let next_audio = normalize_audio_quality(audio_quality).to_string();
+    let next_video = normalize_video_quality(video_quality).to_string();
+    let mut audio_changed = false;
+    let mut video_changed = false;
+    if let Ok(mut g) = PREFERRED_AUDIO_QUALITY.write() {
+        if *g != next_audio {
+            *g = next_audio.clone();
+            audio_changed = true;
+        }
+    }
+    if let Ok(mut g) = PREFERRED_VIDEO_QUALITY.write() {
+        if *g != next_video {
+            *g = next_video.clone();
+            video_changed = true;
+        }
+    }
+    if audio_changed {
+        if let Ok(mut cache) = STREAM_CACHE.write() {
+            cache.clear();
+        }
+    }
+    if video_changed {
+        if let Ok(mut cache) = VIDEO_HIGHLIGHT_CACHE.write() {
+            cache.clear();
+        }
+    }
+    (next_audio, next_video)
+}
+
 static SEARCH_CACHE: LazyLock<RwLock<HashMap<String, (SearchPage, Instant)>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
@@ -871,6 +941,7 @@ async fn fetch_audio_stream_for_profile(
         .pointer("/streamingData/adaptiveFormats")
         .and_then(|f| f.as_array())
     {
+        let audio_q = get_audio_quality();
         let mut audio_streams: Vec<(&Value, i64)> = formats
             .iter()
             .filter(|f| {
@@ -881,12 +952,18 @@ async fn fetch_audio_stream_for_profile(
             .map(|f| {
                 let bitrate = f.get("bitrate").and_then(|b| b.as_i64()).unwrap_or(0);
                 let mime = f.get("mimeType").and_then(|m| m.as_str()).unwrap_or("");
-                let bonus = if mime.contains("mp4a") || mime.contains("audio/mp4") {
-                    50_000
+                let codec_bonus: i64 = if mime.contains("mp4a") || mime.contains("audio/mp4") {
+                    35_000
                 } else {
                     0
                 };
-                (f, bitrate + bonus)
+                let score = match audio_q.as_str() {
+                    "low" => -(bitrate - 64_000).abs() + codec_bonus / 3,
+                    "standard" => -(bitrate - 128_000).abs() + codec_bonus / 2,
+                    "high" => bitrate + codec_bonus,
+                    _ => bitrate + codec_bonus + 15_000,
+                };
+                (f, score)
             })
             .collect();
 
@@ -950,22 +1027,58 @@ fn extract_video_mp4_from_player(data: &Value) -> Option<ResolvedVideoStream> {
         if w < 240 || h < 180 {
             continue;
         }
-        // Mobile prioritizes ultra-fast seeking 360p H.264 MP4; desktop prefers 480p H.264 MP4
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        let height_score: i64 = match h {
-            340..=419 => 1020,
-            420..=540 => 960,
-            240..=339 => 720,
-            541..=760 => 620,
-            _ => 300,
-        };
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let height_score: i64 = match h {
-            420..=540 => 1000,
-            340..=419 => 950,
-            541..=760 => 780,
-            240..=339 => 550,
-            _ => 300,
+        let video_q = get_video_quality();
+        let height_score: i64 = match video_q.as_str() {
+            "360p" => match h {
+                340..=419 => 1200,
+                240..=339 => 900,
+                420..=540 => 700,
+                541..=760 => 450,
+                _ => 200,
+            },
+            "480p" => match h {
+                420..=540 => 1200,
+                340..=419 => 950,
+                541..=760 => 780,
+                240..=339 => 550,
+                _ => 200,
+            },
+            "720p" => match h {
+                640..=800 => 1200,
+                420..=540 => 980,
+                801..=1150 => 820,
+                340..=419 => 700,
+                _ => 200,
+            },
+            "1080p" => match h {
+                960..=1150 => 1250,
+                640..=800 => 1050,
+                420..=540 => 860,
+                340..=419 => 620,
+                _ => 200,
+            },
+            _ => {
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                {
+                    match h {
+                        340..=419 => 1020,
+                        420..=540 => 960,
+                        240..=339 => 720,
+                        541..=760 => 620,
+                        _ => 300,
+                    }
+                }
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                {
+                    match h {
+                        420..=540 => 1000,
+                        340..=419 => 950,
+                        541..=760 => 780,
+                        240..=339 => 550,
+                        _ => 300,
+                    }
+                }
+            }
         };
         let codec_bonus: i64 = if mime.contains("avc1") {
             350
@@ -1348,8 +1461,14 @@ pub async fn resolve_song_video_highlight(
         return Ok(None);
     }
 
+    let video_q = get_video_quality();
+    if video_q == "off" {
+        return Ok(None);
+    }
+    let cache_key = format!("{}::{}", clean_id, video_q);
+
     if let Ok(guard) = VIDEO_HIGHLIGHT_CACHE.read() {
-        if let Some((cached, ts)) = guard.get(clean_id) {
+        if let Some((cached, ts)) = guard.get(&cache_key) {
             if ts.elapsed() < Duration::from_secs(2 * 3600) {
                 return Ok(cached.clone());
             }
@@ -1405,7 +1524,7 @@ pub async fn resolve_song_video_highlight(
         if guard.len() >= 48 {
             guard.clear();
         }
-        guard.insert(clean_id.to_string(), (result.clone(), Instant::now()));
+        guard.insert(cache_key, (result.clone(), Instant::now()));
     }
 
     Ok(result)
@@ -1460,8 +1579,10 @@ pub async fn resolve_stream_url_innertube_with_options(
 }
 
 pub fn invalidate_stream_cache(video_id: &str) {
+    let prefix = format!("{}::", video_id);
     if let Ok(mut cache) = STREAM_CACHE.write() {
         cache.remove(video_id);
+        cache.retain(|k, _| !k.starts_with(&prefix));
     }
 }
 
@@ -1470,11 +1591,13 @@ pub async fn resolve_stream_url(video_id: &str) -> Result<String, String> {
 }
 
 pub async fn resolve_stream_url_force(video_id: &str, force_fresh: bool) -> Result<String, String> {
+    let audio_q = get_audio_quality();
+    let cache_key = format!("{}::{}", video_id, audio_q);
     // 1. Check ultra-fast in-memory stream cache
     if force_fresh {
         invalidate_stream_cache(video_id);
     } else if let Ok(cache) = STREAM_CACHE.read() {
-        if let Some((cached_url, instant)) = cache.get(video_id) {
+        if let Some((cached_url, instant)) = cache.get(&cache_key) {
             if instant.elapsed() < Duration::from_secs(4 * 3600) {
                 return Ok(cached_url.clone());
             }
@@ -1485,7 +1608,7 @@ pub async fn resolve_stream_url_force(video_id: &str, force_fresh: bool) -> Resu
     match resolve_stream_url_innertube_with_options(video_id, force_fresh).await {
         Ok(stream_url) => {
             if let Ok(mut cache) = STREAM_CACHE.write() {
-                cache.insert(video_id.to_string(), (stream_url.clone(), Instant::now()));
+                cache.insert(cache_key, (stream_url.clone(), Instant::now()));
             }
             return Ok(stream_url);
         }
@@ -1534,7 +1657,7 @@ pub async fn resolve_stream_url_force(video_id: &str, force_fresh: bool) -> Resu
         .map_err(|e| format!("Task join error: {}", e))??;
 
         if let Ok(mut cache) = STREAM_CACHE.write() {
-            cache.insert(video_id.to_string(), (stream_url.clone(), Instant::now()));
+            cache.insert(cache_key, (stream_url.clone(), Instant::now()));
         }
 
         return Ok(stream_url);

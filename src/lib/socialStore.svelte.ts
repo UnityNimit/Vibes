@@ -175,6 +175,9 @@ class SocialStore {
     (window as any).__onAndroidJamAction = (action: string, requestId: string) => {
       void this.handleAndroidJamAction(action, requestId);
     };
+    (window as any).__onAndroidWidgetReaction = (emoji: string, friendSub: string, friendName: string) => {
+      this.handleWidgetReaction(emoji, friendSub, friendName);
+    };
     const nativeBridge = (window as any).AndroidMediaNotification;
     if (nativeBridge?.consumePendingJamAction) {
       try {
@@ -189,6 +192,21 @@ class SocialStore {
         }
       } catch {
         // ignore malformed pending action
+      }
+    }
+    if (nativeBridge?.consumePendingWidgetReaction) {
+      try {
+        const raw = nativeBridge.consumePendingWidgetReaction();
+        if (raw) {
+          const parsed = JSON.parse(raw) as { emoji?: string; friendSub?: string; friendName?: string };
+          if (parsed.emoji) {
+            setTimeout(() => {
+              this.handleWidgetReaction(parsed.emoji!, parsed.friendSub || '', parsed.friendName || '');
+            }, 400);
+          }
+        }
+      } catch {
+        // ignore
       }
     }
 
@@ -974,10 +992,12 @@ class SocialStore {
           return fresh ? { ...f, presence: fresh } : f;
         });
       }
+      this.pushWidgetSnapshot();
     } else if (ev.type === 'FRIEND_PRESENCE' && ev.sub && ev.presence) {
       this.friends = this.friends.map((f) =>
         f.sub === ev.sub ? { ...f, presence: ev.presence } : f
       );
+      this.pushWidgetSnapshot();
     } else if (ev.type === 'FRIEND_REQUEST' && ev.request) {
       const exists = this.incomingFriendRequests.some((r) => r.id === ev.request.id);
       if (!exists) {
@@ -997,6 +1017,7 @@ class SocialStore {
       );
     } else if (ev.type === 'FRIEND_REMOVED' && ev.sub) {
       this.friends = this.friends.filter((f) => f.sub !== ev.sub);
+      this.pushWidgetSnapshot();
     } else if (ev.type === 'JOIN_REQUEST' && ev.request) {
       const req = ev.request as PendingJoinRequest;
       this.incomingJoinRequests = [
@@ -1080,6 +1101,7 @@ class SocialStore {
     shareListening: boolean,
     force = false
   ) {
+    this.pushWidgetSnapshot();
     if (!this.endpointUrl || !this.token) return;
     const payload = {
       shareListening,
@@ -1170,6 +1192,7 @@ class SocialStore {
         this.pendingSnapshot.clear();
         this.friends = merged;
         this.saveCachedFriends(this.currentIdentityKey, merged);
+        this.pushWidgetSnapshot();
       }
       if (Array.isArray(data.incomingRequests)) {
         this.incomingFriendRequests = data.incomingRequests;
@@ -1371,6 +1394,7 @@ class SocialStore {
       }
 
       navigationStore.showToastNotification(`Invited ${friend.displayName}`, 1600, 'accent');
+      void import('./rewardsStore.svelte').then((m) => m.rewardsStore.recordInviteShared());
       setTimeout(() => {
         if (this.outgoingInviteTargets.has(friend.sub)) {
           const expired = new Set(this.outgoingInviteTargets);
@@ -1692,6 +1716,71 @@ class SocialStore {
       throw new Error(payload?.error || 'Could not load friend profile');
     }
     return payload;
+  }
+
+  private lastWidgetJson = '';
+
+  private pushWidgetSnapshot() {
+    if (typeof window === 'undefined') return;
+    const bridge = (window as any).AndroidMediaNotification;
+    if (!bridge || typeof bridge.updateWidgetState !== 'function') return;
+
+    const liveFriend = this.friends.find(
+      (f) => !f.presence.ghostMode && f.presence.song && f.presence.isPlaying
+    ) ?? this.friends.find((f) => !f.presence.ghostMode && f.presence.song);
+
+    let payload: Record<string, unknown>;
+    if (liveFriend && liveFriend.presence.song) {
+      payload = {
+        label: liveFriend.presence.jamCode ? `${liveFriend.displayName} · JAM` : `${liveFriend.displayName}`,
+        title: liveFriend.presence.song.title,
+        subtitle: liveFriend.presence.song.artist || 'Listening live on Vibes',
+        artUrl: liveFriend.presence.song.thumb || '',
+        friendSub: liveFriend.sub,
+        friendName: liveFriend.displayName,
+        isLive: Boolean(liveFriend.presence.isPlaying || liveFriend.presence.online),
+      };
+    } else if (player.currentSong) {
+      payload = {
+        label: jamStore.status === 'connected' ? `JAM · ${jamStore.roomCode}` : 'NOW PLAYING',
+        title: player.currentSong.title,
+        subtitle: player.currentSong.artist || 'Vibes',
+        artUrl: player.currentSong.thumb || '',
+        friendSub: '',
+        friendName: '',
+        isLive: Boolean(player.isPlaying),
+      };
+    } else {
+      payload = {
+        label: 'VIBES',
+        title: 'Open Vibes',
+        subtitle: this.friends.length > 0 ? 'Tap to listen with friends' : 'Invite a friend to see live tracks',
+        artUrl: '',
+        friendSub: '',
+        friendName: '',
+        isLive: false,
+      };
+    }
+
+    const json = JSON.stringify(payload);
+    if (json === this.lastWidgetJson) return;
+    this.lastWidgetJson = json;
+    try {
+      bridge.updateWidgetState(json);
+    } catch {
+      // ignore
+    }
+  }
+
+  private handleWidgetReaction(emoji: string, friendSub: string, friendName: string) {
+    const label = friendName ? `Reacted ${emoji} to ${friendName}` : `Vibing ${emoji}`;
+    navigationStore.showToastNotification(label, 1800, 'accent');
+    if (friendSub) {
+      const target = this.friends.find((f) => f.sub === friendSub);
+      if (target) {
+        navigationStore.openFriend(target);
+      }
+    }
   }
 
   private historySyncPromise: Promise<boolean> | null = null;

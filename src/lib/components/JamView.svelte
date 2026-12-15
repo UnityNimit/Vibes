@@ -8,6 +8,8 @@
   import { googleAuthStore } from '../googleAuthStore.svelte';
   import { socialStore } from '../socialStore.svelte';
   import { copyTextWithFallback } from '../clipboard';
+  import { rewardsStore, ROOM_CARD_REWARDS } from '../rewardsStore.svelte';
+  import type { RoomCardTheme } from '../settings.svelte';
   import type { FriendItem } from '../types';
   import TrackImage from './TrackImage.svelte';
   import PlayingEqualizer from './PlayingEqualizer.svelte';
@@ -62,6 +64,29 @@
     } else {
       navigationStore.showToastNotification('Could not copy code', 1500, 'error');
     }
+  }
+
+  async function copyJamShareLink() {
+    if (!jamStore.roomCode) return;
+    const url = jamStore.getShareUrl(jamStore.roomCode);
+    const ok = await copyTextWithFallback(url);
+    if (ok) {
+      rewardsStore.recordInviteShared();
+      navigationStore.showToastNotification('Jam invite link copied', 1700, 'accent');
+    } else {
+      navigationStore.showToastNotification('Could not copy link', 1500, 'error');
+    }
+  }
+
+  function handleSelectRoomCard(theme: RoomCardTheme) {
+    const def = ROOM_CARD_REWARDS.find((r) => r.id === theme);
+    if (!def) return;
+    if (!rewardsStore.isRoomCardUnlocked(theme)) {
+      const req = rewardsStore.getRequirementLabel(def.requiredFriends, def.allowSentInvite);
+      navigationStore.showToastNotification(`${def.label} unlocks with ${req}`, 1900, 'neutral');
+      return;
+    }
+    settings.setRoomCardTheme(theme);
   }
 
   async function copyFriendCodeWithToast() {
@@ -210,8 +235,8 @@
       {#if jamStore.status === 'connected'}
         <!-- Connected Jam Room (Clean Unboxed Surface) -->
         <div class="w-full pt-1">
-          <div class="w-full rounded-2xl bg-[#0e0e11] px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col gap-3.5">
-            <!-- Header: Green Dot + Count + Code on Left, Leave Button on Right -->
+          <div class="w-full rounded-2xl vibes-squircle {rewardsStore.getRoomCardClass(settings.roomCardTheme)} px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col gap-3.5 transition-colors duration-300">
+            <!-- Header: Green Dot + Count + Code on Left, Copy Link & Leave on Right -->
             <div class="flex items-center justify-between gap-3 w-full">
               <div class="flex items-center gap-3 min-w-0">
                 <div class="inline-flex items-center gap-1.5 text-xs font-mono font-semibold text-emerald-400 tabular-nums shrink-0">
@@ -241,17 +266,32 @@
                 </button>
               </div>
 
-              <button
-                type="button"
-                onclick={handleLeave}
-                class="w-8 h-8 rounded-full bg-white/[0.06] hover:bg-red-500/20 active:scale-95 text-neutral-400 hover:text-red-400 flex items-center justify-center transition-all cursor-pointer shrink-0"
-                aria-label="Disconnect"
-                title="Leave Jam"
-              >
-                <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onclick={copyJamShareLink}
+                  class="h-8 px-2.5 rounded-full bg-white/[0.08] hover:bg-accent/20 text-neutral-200 hover:text-accent active:scale-95 text-[11px] font-medium inline-flex items-center gap-1.5 transition-all cursor-pointer"
+                  aria-label="Copy invite link"
+                  title="Copy shareable web preview link"
+                >
+                  <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
+                  </svg>
+                  <span class="hidden sm:inline">Link</span>
+                </button>
+
+                <button
+                  type="button"
+                  onclick={handleLeave}
+                  class="w-8 h-8 rounded-full bg-white/[0.06] hover:bg-red-500/20 active:scale-95 text-neutral-400 hover:text-red-400 flex items-center justify-center transition-all cursor-pointer shrink-0"
+                  aria-label="Disconnect"
+                  title="Leave Jam"
+                >
+                  <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
             </div>
 
             {#if player.currentSong}
@@ -327,6 +367,38 @@
                 {/each}
               </div>
             {/if}
+
+            <!-- Live Room Card Style Selector (Invite Rewards) -->
+            <div class="flex items-center justify-between gap-2 w-full pt-0.5">
+              <span class="text-[10px] font-medium uppercase tracking-wider text-neutral-400/90 shrink-0">
+                Room card
+              </span>
+              <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                {#each ROOM_CARD_REWARDS as card (card.id)}
+                  {@const unlocked = rewardsStore.isRoomCardUnlocked(card.id)}
+                  {@const selected = settings.roomCardTheme === card.id}
+                  <button
+                    type="button"
+                    onclick={() => handleSelectRoomCard(card.id)}
+                    class="relative h-6 px-2 rounded-full text-[10px] font-medium inline-flex items-center gap-1 transition-all cursor-pointer active:scale-95 shrink-0 {card.previewClass} {selected
+                      ? 'text-white ring-1 ring-white/50'
+                      : unlocked
+                        ? 'text-neutral-200 hover:text-white opacity-80 hover:opacity-100'
+                        : 'text-neutral-500 opacity-55'}"
+                    title={unlocked ? card.label : `${card.label} · ${rewardsStore.getRequirementLabel(card.requiredFriends, card.allowSentInvite)}`}
+                    aria-label={card.label}
+                  >
+                    {#if !unlocked}
+                      <svg class="w-2.5 h-2.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.4">
+                        <rect x="4" y="11" width="16" height="10" rx="2"></rect>
+                        <path stroke-linecap="round" d="M8 11V7a4 4 0 018 0v4"></path>
+                      </svg>
+                    {/if}
+                    <span>{card.label}</span>
+                  </button>
+                {/each}
+              </div>
+            </div>
           </div>
         </div>
       {:else if !useExpMobile}

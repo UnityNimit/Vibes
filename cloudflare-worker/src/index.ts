@@ -96,6 +96,259 @@ function getJwtSecret(env: Env, url: URL): string {
   throw new Error('JWT_SECRET environment secret is not configured');
 }
 
+function escapeHtml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeHttpUrl(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  if (s.startsWith('https://') || s.startsWith('http://')) return s;
+  return '';
+}
+
+interface PublicJamSnapshot {
+  ok: boolean;
+  active: boolean;
+  roomCode: string;
+  hostName: string;
+  hostPicture: string;
+  memberCount: number;
+  isPlaying: boolean;
+  song: {
+    id: string;
+    title: string;
+    artist: string;
+    album: string;
+    thumb: string;
+    duration: string;
+  } | null;
+  updatedAt: number;
+  expiresAt: number;
+}
+
+async function getPublicJamSnapshot(env: Env, rawCode: string): Promise<PublicJamSnapshot> {
+  const code = sanitizeJamCode(rawCode);
+  const empty: PublicJamSnapshot = {
+    ok: true,
+    active: false,
+    roomCode: code || '',
+    hostName: '',
+    hostPicture: '',
+    memberCount: 0,
+    isPlaying: false,
+    song: null,
+    updatedAt: 0,
+    expiresAt: 0,
+  };
+  if (!code) return empty;
+
+  const now = Date.now();
+  const room = await env.DB.prepare(
+    'SELECT room_code, host_sub, state_json, updated_at, expires_at FROM jam_rooms WHERE room_code = ? AND expires_at > ?'
+  )
+    .bind(code, now)
+    .first<{
+      room_code: string;
+      host_sub: string;
+      state_json: string;
+      updated_at: number;
+      expires_at: number;
+    }>();
+  if (!room) return empty;
+
+  const [hostRow, membersCountRow] = await Promise.all([
+    env.DB.prepare('SELECT display_name, picture FROM users WHERE sub = ?')
+      .bind(room.host_sub)
+      .first<{ display_name: string; picture: string }>(),
+    env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM jam_room_members WHERE room_code = ? AND last_seen_at >= ?'
+    )
+      .bind(code, now - JAM_MEMBER_STALE_MS)
+      .first<{ cnt: number }>(),
+  ]);
+
+  let parsedState: {
+    song?: Record<string, unknown> | null;
+    isPlaying?: boolean;
+  } | null = null;
+  try {
+    parsedState = JSON.parse(room.state_json || '{}');
+  } catch {
+    parsedState = null;
+  }
+
+  const rawSong = parsedState?.song;
+  const song =
+    rawSong && typeof rawSong === 'object' && typeof rawSong.title === 'string'
+      ? {
+          id: clampText(rawSong.id, 64),
+          title: clampText(rawSong.title, 180),
+          artist: clampText(rawSong.artist, 140),
+          album: clampText(rawSong.album, 140),
+          thumb: safeHttpUrl(rawSong.thumb),
+          duration: clampText(rawSong.duration, 24),
+        }
+      : null;
+
+  return {
+    ok: true,
+    active: true,
+    roomCode: room.room_code,
+    hostName: clampText(hostRow?.display_name, 80) || 'Vibes Listener',
+    hostPicture: safeHttpUrl(hostRow?.picture),
+    memberCount: Math.max(1, Number(membersCountRow?.cnt || 1)),
+    isPlaying: Boolean(parsedState?.isPlaying),
+    song,
+    updatedAt: Number(room.updated_at || now),
+    expiresAt: Number(room.expires_at || now),
+  };
+}
+
+function renderJamPreviewHtml(snap: PublicJamSnapshot): string {
+  const code = escapeHtml(snap.roomCode || 'JAM');
+  const title = snap.active && snap.song
+    ? `${snap.song.title} · Live Jam on Vibes`
+    : snap.active
+      ? `${snap.hostName}'s Jam Room (${snap.roomCode}) · Vibes`
+      : 'Jam Room Ended · Vibes';
+  const desc = snap.active && snap.song
+    ? `${snap.hostName} is listening to ${snap.song.title}${snap.song.artist ? ' by ' + snap.song.artist : ''} with ${snap.memberCount} ${snap.memberCount === 1 ? 'listener' : 'listeners'}.`
+    : snap.active
+      ? `Join ${snap.hostName}'s live listening room on Vibes.`
+      : 'This Jam room is no longer live. Start your own synced room on Vibes.';
+  const ogImg = safeHttpUrl(snap.song?.thumb || snap.hostPicture);
+  const deepLink = `vibes://jam/${encodeURIComponent(snap.roomCode || '')}`;
+  const downloadUrl = 'https://github.com/UnityNimit/Vibes/releases/latest';
+
+  const safeTitle = escapeHtml(title);
+  const safeDesc = escapeHtml(desc);
+  const safeOgImg = ogImg ? `<meta property="og:image" content="${escapeHtml(ogImg)}" />` : '';
+  const safeArtMarkup = snap.song?.thumb
+    ? `<img id="art" src="${escapeHtml(snap.song.thumb)}" alt="" />`
+    : `<div id="artFallback" class="art-fallback">V</div>`;
+  const initialSongTitle = escapeHtml(snap.song?.title || (snap.active ? 'Waiting for next track…' : 'Room Ended'));
+  const initialSongArtist = escapeHtml(
+    snap.song?.artist || (snap.active ? `Hosted by ${snap.hostName}` : 'Start a new Jam inside Vibes')
+  );
+  const initialStatus = snap.active
+    ? `${snap.memberCount} listening · Live`
+    : 'Offline';
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>${safeTitle}</title>
+<meta name="description" content="${safeDesc}" />
+<meta property="og:title" content="${safeTitle}" />
+<meta property="og:description" content="${safeDesc}" />
+<meta property="og:type" content="music.song" />
+${safeOgImg}
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="theme-color" content="#050507" />
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{min-height:100vh;background:#050507;color:#fff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;display:flex;align-items:center;justify-content:center;padding:24px;overflow:hidden;position:relative}
+  .bg-blur{position:fixed;inset:-25%;background-position:center;background-size:cover;filter:blur(72px) saturate(1.5) brightness(.32);opacity:.7;z-index:0;transition:background-image .4s ease}
+  .bg-glow{position:fixed;inset:0;background:radial-gradient(circle at 25% 15%,rgba(168,85,247,.32),transparent 52%),radial-gradient(circle at 80% 85%,rgba(59,130,246,.18),transparent 52%),linear-gradient(to bottom,rgba(5,5,7,.25),rgba(5,5,7,.92));z-index:1}
+  .card{position:relative;z-index:2;width:100%;max-width:410px;border-radius:36px;background:rgba(16,16,22,.72);backdrop-filter:blur(28px);-webkit-backdrop-filter:blur(28px);padding:26px;display:flex;flex-direction:column;gap:20px;box-shadow:0 36px 100px rgba(0,0,0,.78)}
+  .top{display:flex;align-items:center;justify-content:space-between;gap:12px}
+  .badge{display:inline-flex;align-items:center;gap:8px;padding:7px 13px;border-radius:999px;background:rgba(255,255,255,.08);font-size:12px;font-weight:600;color:#e5e7eb}
+  .dot{width:8px;height:8px;border-radius:999px;background:${snap.active ? '#34d399' : '#6b7280'}}
+  .code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;font-weight:700;letter-spacing:.18em;color:rgba(255,255,255,.72)}
+  .art-wrap{width:100%;aspect-ratio:1/1;border-radius:28px;overflow:hidden;background:#111118;display:flex;align-items:center;justify-content:center;box-shadow:0 20px 60px rgba(0,0,0,.55)}
+  .art-wrap img{width:100%;height:100%;object-fit:cover;display:block}
+  .art-fallback{font-size:88px;font-weight:900;background:linear-gradient(135deg,#a855f7,#3b82f6);-webkit-background-clip:text;color:transparent}
+  .meta{display:flex;flex-direction:column;gap:6px}
+  .meta h1{font-size:24px;line-height:1.15;font-weight:800;letter-spacing:-.02em}
+  .meta p{font-size:14px;color:rgba(255,255,255,.65)}
+  .host{font-size:12px;color:rgba(255,255,255,.45)}
+  .actions{display:flex;flex-direction:column;gap:10px}
+  .btn{width:100%;height:50px;border-radius:16px;text-decoration:none;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:700;transition:transform .15s ease,opacity .15s ease}
+  .btn:active{transform:scale(.98)}
+  .btn-primary{background:#fff;color:#050507}
+  .btn-secondary{background:rgba(255,255,255,.09);color:#fff}
+  .brand{text-align:center;font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:rgba(255,255,255,.38);letter-spacing:.14em;margin-top:2px}
+</style>
+</head>
+<body>
+  <div id="bgBlur" class="bg-blur"${ogImg ? ` style="background-image:url('${escapeHtml(ogImg)}')"` : ''}></div>
+  <div class="bg-glow"></div>
+  <main class="card">
+    <div class="top">
+      <div class="badge"><span id="liveDot" class="dot"></span><span id="statusText">${escapeHtml(initialStatus)}</span></div>
+      <div class="code">${code}</div>
+    </div>
+    <div id="artWrap" class="art-wrap">${safeArtMarkup}</div>
+    <div class="meta">
+      <h1 id="songTitle">${initialSongTitle}</h1>
+      <p id="songArtist">${initialSongArtist}</p>
+      <span id="hostLine" class="host">${snap.active ? `Hosted by ${escapeHtml(snap.hostName)}` : 'Vibes · Live Synced Listening'}</span>
+    </div>
+    <div class="actions">
+      ${snap.active ? `<a class="btn btn-primary" href="${deepLink}">Join in Vibes</a>` : ''}
+      <a class="btn ${snap.active ? 'btn-secondary' : 'btn-primary'}" href="${downloadUrl}">Get Vibes App</a>
+    </div>
+    <div class="brand">VIBES · AD-FREE · SYNCED JAMS</div>
+  </main>
+  <script>
+    (function(){
+      var code = ${JSON.stringify(snap.roomCode || '')};
+      if (!code) return;
+      async function refresh(){
+        try {
+          var r = await fetch('/v1/jam/public/' + encodeURIComponent(code));
+          if (!r.ok) return;
+          var d = await r.json();
+          var dot = document.getElementById('liveDot');
+          var st = document.getElementById('statusText');
+          var title = document.getElementById('songTitle');
+          var artist = document.getElementById('songArtist');
+          var host = document.getElementById('hostLine');
+          var wrap = document.getElementById('artWrap');
+          var bg = document.getElementById('bgBlur');
+          if (!d.active) {
+            if (dot) dot.style.background = '#6b7280';
+            if (st) st.textContent = 'Offline';
+            if (title) title.textContent = 'Room Ended';
+            if (artist) artist.textContent = 'Start a new Jam inside Vibes';
+            return;
+          }
+          if (dot) dot.style.background = '#34d399';
+          if (st) st.textContent = (d.memberCount || 1) + ' listening · Live';
+          if (host) host.textContent = 'Hosted by ' + (d.hostName || 'Vibes Listener');
+          if (d.song && d.song.title) {
+            if (title) title.textContent = d.song.title;
+            if (artist) artist.textContent = d.song.artist || '';
+            if (d.song.thumb && /^https?:\/\//i.test(d.song.thumb) && wrap) {
+              var safeSrc = String(d.song.thumb);
+              var cur = wrap.querySelector('img');
+              if (!cur || cur.src !== safeSrc) {
+                wrap.textContent = '';
+                var im = document.createElement('img');
+                im.src = safeSrc;
+                im.alt = '';
+                wrap.appendChild(im);
+              }
+              if (bg) bg.style.backgroundImage = 'url("' + safeSrc.replace(/["'()\\\r\n]/g,'') + '")';
+            }
+          }
+        } catch (e) {}
+      }
+      setInterval(refresh, 6000);
+    })();
+  </script>
+</body>
+</html>`;
+}
+
 function toUserProfile(row: DbUserRow): UserProfile {
   return {
     sub: row.sub,
@@ -615,6 +868,26 @@ export default {
         wsUrl.searchParams.set('total', String(stats.total));
         wsUrl.searchParams.set('updatedAt', String(stats.updatedAt));
         return await stub.fetch(new Request(wsUrl.toString(), { headers: request.headers }));
+      }
+
+      // 1c. Public Zero-Install Jam Web Preview & JSON Snapshot
+      if (path.startsWith('/v1/jam/public/') && request.method === 'GET') {
+        const rawCode = decodeURIComponent(path.slice('/v1/jam/public/'.length));
+        const snap = await getPublicJamSnapshot(env, rawCode);
+        return jsonOk(snap);
+      }
+
+      if ((path.startsWith('/jam/') || path.startsWith('/j/')) && request.method === 'GET') {
+        const prefix = path.startsWith('/jam/') ? '/jam/' : '/j/';
+        const rawCode = decodeURIComponent(path.slice(prefix.length).split('/')[0] || '');
+        const snap = await getPublicJamSnapshot(env, rawCode);
+        return new Response(renderJamPreviewHtml(snap), {
+          status: snap.active ? 200 : 404,
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+          },
+        });
       }
 
       // 1b. Desktop PKCE OAuth Token Proxy (injects GOOGLE_DESKTOP_CLIENT_SECRET server-side)

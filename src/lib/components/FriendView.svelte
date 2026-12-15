@@ -13,6 +13,9 @@
   import { songContextMenu } from '../songContextMenuStore.svelte';
   import { popItem } from '../popAction';
   import { cleanArtistName } from '../utils';
+  import { settings, THEMES } from '../settings.svelte';
+  import { renderTasteMatchCard } from '../shareCards';
+  import ShareCardModal from './ShareCardModal.svelte';
   import TrackImage from './TrackImage.svelte';
   import PlayingEqualizer from './PlayingEqualizer.svelte';
   import BackIcon from './BackIcon.svelte';
@@ -43,6 +46,34 @@
   let stickyHeaderEl = $state<HTMLDivElement | null>(null);
   let stickyTitleEl = $state<HTMLDivElement | null>(null);
   let heroBackdropEl = $state<HTMLDivElement | null>(null);
+  let matchShareOpen = $state(false);
+  let matchShareBlob = $state<Blob | null>(null);
+  let matchShareGenerating = $state(false);
+
+  async function openTasteMatchCard() {
+    if (!tasteMatch) return;
+    matchShareBlob = null;
+    matchShareGenerating = true;
+    matchShareOpen = true;
+    try {
+      const accentHex = THEMES.find((t) => t.id === settings.accentTheme)?.bg ?? '#a855f7';
+      matchShareBlob = await renderTasteMatchCard({
+        selfName: socialStore.displayName || 'You',
+        selfAvatar: socialStore.avatarUrl || '',
+        friendName: displayName,
+        friendAvatar: avatarUrl,
+        accentHex,
+        percent: tasteMatch.percent,
+        sharedArtists: tasteMatch.sharedArtists,
+        sharedCount: tasteMatch.sharedCount,
+      });
+    } catch {
+      navigationStore.showToastNotification('Could not render match card', 1500, 'error');
+      matchShareOpen = false;
+    } finally {
+      matchShareGenerating = false;
+    }
+  }
 
   function handleProfileScroll(e: Event) {
     const scroller = e.currentTarget as HTMLDivElement | null;
@@ -458,12 +489,19 @@
             </span>
           {/if}
           {#if tasteMatch}
-            <span
-              class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-accent/20 backdrop-blur-md text-accent text-[10px] font-semibold"
-              title={tasteMatch.sharedArtists.length > 0 ? `Shared artists: ${tasteMatch.sharedArtists.join(', ')}` : 'Taste compatibility based on listening history'}
+            <button
+              type="button"
+              onclick={openTasteMatchCard}
+              class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-accent/20 hover:bg-accent/30 backdrop-blur-md text-accent text-[10px] font-semibold transition-all cursor-pointer active:scale-95"
+              title="Share Taste Match story card"
             >
-              {tasteMatch.percent}% Match
-            </span>
+              <span>{tasteMatch.percent}% Match</span>
+              <svg class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path>
+                <polyline points="16 6 12 2 8 6"></polyline>
+                <line x1="12" y1="2" x2="12" y2="15"></line>
+              </svg>
+            </button>
           {/if}
         </div>
 
@@ -962,3 +1000,14 @@
   {/if}
   </div>
 </div>
+
+<ShareCardModal
+  open={matchShareOpen}
+  title={`${displayName} · Taste Match`}
+  filename={`vibes-match-${(displayName || 'friend').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`}
+  blob={matchShareBlob}
+  isGenerating={matchShareGenerating}
+  onClose={() => {
+    matchShareOpen = false;
+  }}
+/>

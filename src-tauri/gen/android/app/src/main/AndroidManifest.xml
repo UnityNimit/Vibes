@@ -60,6 +60,12 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="${googleAuthScheme}" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="vibes" android:host="jam" />
+            </intent-filter>
         </activity>
 
         <service
@@ -71,6 +77,19 @@
         <receiver
             android:name=".JamActionReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".VibesFriendWidget"
+            android:exported="true"
+            android:label="Vibes Live">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.vibes.music.ACTION_WIDGET_REACT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/vibes_friend_widget_info" />
+        </receiver>
 
         <provider
             android:name=".VibesDocumentsProvider"
