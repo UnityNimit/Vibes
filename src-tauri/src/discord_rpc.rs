@@ -158,6 +158,8 @@ mod desktop {
         }
     }
 
+    pub(super) const DEFAULT_DISCORD_CLIENT_ID: &str = "1582293948750106697";
+
     pub(super) fn resolve_client_id(override_id: Option<&str>) -> String {
         if let Some(raw) = override_id {
             let trimmed = raw.trim();
@@ -177,7 +179,7 @@ mod desktop {
                 return trimmed.to_string();
             }
         }
-        String::new()
+        DEFAULT_DISCORD_CLIENT_ID.to_string()
     }
 
     pub(super) fn build_activity_json(payload: &DiscordActivityPayload) -> Option<Value> {

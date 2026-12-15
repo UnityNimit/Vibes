@@ -13,12 +13,11 @@
 
     <ImageView
         android:id="@+id/widget_art"
-        android:layout_width="50dp"
-        android:layout_height="50dp"
-        android:background="@drawable/widget_pill_bg"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
         android:contentDescription="Album artwork"
         android:scaleType="centerCrop"
-        android:src="@mipmap/ic_launcher_round" />
+        android:src="@drawable/widget_default_art" />
 
     <LinearLayout
         android:layout_width="0dp"

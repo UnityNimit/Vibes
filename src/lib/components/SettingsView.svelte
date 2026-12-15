@@ -416,7 +416,7 @@
           <div class="flex flex-col gap-0.5 min-w-0">
             <span class="text-sm font-medium text-white">Discord Rich Presence</span>
             <span class="text-xs text-neutral-500 truncate">
-              {settings.discordStatusText || (settings.discordClientId ? 'Show live song & Jam link on Discord' : 'Needs Discord App ID · Tap Configure')}
+              {settings.discordStatusText || 'Show live song & Jam link on Discord'}
             </span>
           </div>
 
