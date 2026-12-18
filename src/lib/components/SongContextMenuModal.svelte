@@ -89,7 +89,7 @@
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
-      class="fixed inset-0 z-[90] bg-black/70 backdrop-blur-sm flex items-end justify-center transition-opacity duration-200"
+      class="fixed inset-0 z-[90] bg-black/82 flex items-end justify-center transition-opacity duration-200"
       onclick={() => songContextMenuStore.close()}
     >
       <div
@@ -275,7 +275,7 @@
     >
       <div
         bind:this={menuDesktopEl}
-        class="fixed z-[90] w-72 bg-[#121216]/95 backdrop-blur-2xl rounded-2xl shadow-[0_20px_60px_rgba(0,0,0,0.85)] p-3.5 flex flex-col gap-2.5 overflow-hidden anim-scale-up select-none"
+        class="fixed z-[90] w-72 bg-[#121218]/98 rounded-2xl shadow-[0_20px_60px_rgba(0,0,0,0.85)] p-3.5 flex flex-col gap-2.5 overflow-hidden anim-scale-up select-none"
         style="left: {menuX}px; top: {menuY}px;"
         onclick={(e) => e.stopPropagation()}
       >

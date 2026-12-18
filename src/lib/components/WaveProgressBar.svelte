@@ -1,6 +1,14 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { player } from '../player.svelte';
+  import {
+    UNIFIED_WAVE,
+    advanceSharedWaveClock,
+    drawWaveBar,
+    getSharedWavePhase,
+    setSharedWaveRatioImmediate,
+    syncSharedWaveRatio,
+  } from '../waveBarRenderer';
 
   interface Props {
     height?: number;
@@ -9,15 +17,23 @@
     thumbRadius?: number;
     class?: string;
     active?: boolean;
+    interactive?: boolean;
+    trackThickness?: number;
+    colorOverride?: string;
+    trackColorOverride?: string;
   }
 
   let {
     height = 24,
-    amplitude = 3.5,
-    wavelength = 26,
-    thumbRadius = 5,
+    amplitude = UNIFIED_WAVE.amplitude,
+    wavelength = UNIFIED_WAVE.wavelength,
+    thumbRadius = UNIFIED_WAVE.thumbRadius,
     class: className = '',
-    active = true
+    active = true,
+    interactive = true,
+    trackThickness = UNIFIED_WAVE.trackThickness,
+    colorOverride,
+    trackColorOverride
   }: Props = $props();
 
   let canvasEl: HTMLCanvasElement | null = $state(null);
@@ -31,14 +47,13 @@
   let cachedAccent = '#ffffff';
   let cachedCtx: CanvasRenderingContext2D | null = null;
   let cachedDpr = 1;
+  let cachedWidthCss = 0;
   let isPageVisible = typeof document === 'undefined' ? true : document.visibilityState === 'visible';
 
   let rafId: number | null = null;
   let isAnimating = false;
   let resizeObserver: ResizeObserver | null = null;
   let accentObserver: MutationObserver | null = null;
-  let wavePhase = 0;
-  let lastFrameTime = performance.now();
 
   function refreshAccentColor() {
     if (typeof window === 'undefined') return;
@@ -55,6 +70,7 @@
     const h = height;
 
     if (w <= 0) return;
+    cachedWidthCss = w;
 
     if (canvasEl.width !== w * dpr || canvasEl.height !== h * dpr) {
       canvasEl.width = w * dpr;
@@ -67,34 +83,23 @@
     }
   }
 
-  function updateProgress(dt: number) {
+  function updateProgress(nowMs: number) {
     if (isDragging) {
       currentRatio = dragRatio;
+      setSharedWaveRatioImmediate(dragRatio, player.currentSong?.id ?? null);
       return;
     }
 
     const duration = player.duration > 0 ? player.duration : 0;
-    if (duration <= 0) {
-      currentRatio = 0;
-      return;
-    }
-
-    const targetRatio = Math.min(1, Math.max(0, player.currentTime / duration));
-
-    if (!player.isPlaying) {
-      currentRatio = targetRatio;
-      return;
-    }
-
-    // When playing: advance monotonically without jitter
-    const diff = targetRatio - currentRatio;
-    if (Math.abs(diff) > 0.03 || diff < -0.005) {
-      currentRatio = targetRatio;
-    } else {
-      const nominalStep = (dt * (player.audio?.playbackRate || 1)) / duration;
-      const correction = diff * Math.min(1, dt * 8);
-      currentRatio = Math.min(1, Math.max(0, currentRatio + nominalStep + correction));
-    }
+    const targetRatio = duration > 0 ? player.currentTime / duration : 0;
+    currentRatio = syncSharedWaveRatio(
+      player.currentSong?.id ?? null,
+      targetRatio,
+      duration,
+      player.isPlaying,
+      player.audio?.playbackRate || 1,
+      nowMs
+    );
   }
 
   function drawWave() {
@@ -103,81 +108,39 @@
     if (!ctx) return;
 
     const dpr = cachedDpr || (cachedDpr = Math.min(window.devicePixelRatio || 1, 2));
-    const width = canvasEl.width;
-    const canvasH = canvasEl.height;
-    const centerY = canvasH / 2;
+    const widthCss = cachedWidthCss > 0 ? cachedWidthCss : canvasEl.width / dpr;
 
-    ctx.clearRect(0, 0, width, canvasH);
-
-    const maxThumbR = (thumbRadius + 1.5) * dpr;
-    const pad = Math.ceil(maxThumbR + 2 * dpr);
-    const startX = pad;
-    const endX = Math.max(startX, width - pad);
-    const usableWidth = endX - startX;
-
-    const ratio = Math.min(1, Math.max(0, isDragging ? dragRatio : currentRatio));
-    const progressX = startX + ratio * usableWidth;
-    const accentColor = cachedAccent;
-    const trackWidth = 3 * dpr;
-
-    // 1. Draw unplayed straight line (right of thumb to endX)
-    if (progressX < endX) {
-      ctx.beginPath();
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
-      ctx.lineWidth = trackWidth;
-      ctx.lineCap = 'round';
-      ctx.moveTo(progressX, centerY);
-      ctx.lineTo(endX, centerY);
-      ctx.stroke();
-    }
-
-    // 2. Draw elapsed waving path (from startX to thumb)
-    if (progressX > startX) {
-      ctx.beginPath();
-      ctx.strokeStyle = accentColor;
-      ctx.lineWidth = trackWidth;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-
-      const amp = amplitude * dpr;
-      const wlen = wavelength * dpr;
-      const taperDist = 16 * dpr;
-      const twoPiOverWlen = (Math.PI * 2) / wlen;
-
-      ctx.moveTo(startX, centerY);
-      const step = Math.max(2, 2.2 * dpr);
-
-      for (let x = startX; x <= progressX; x += step) {
-        const distFromStart = x - startX;
-        const distFromEnd = progressX - x;
-        const taper = Math.min(1, Math.min(distFromStart, distFromEnd) / taperDist);
-        const y = centerY + Math.sin(distFromStart * twoPiOverWlen - wavePhase) * amp * taper;
-        ctx.lineTo(x, y);
-      }
-      ctx.lineTo(progressX, centerY);
-      ctx.stroke();
-    }
-
-    // 3. Draw smooth thumb knob
-    const r = (isHovering || isDragging ? thumbRadius + 1.2 : thumbRadius) * dpr;
-    ctx.beginPath();
-    ctx.arc(progressX, centerY, r, 0, Math.PI * 2);
-    ctx.fillStyle = accentColor;
-    ctx.fill();
-
-    // Dark ring for crisp boundary
-    ctx.beginPath();
-    ctx.arc(progressX, centerY, r + 0.5 * dpr, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.4)';
-    ctx.lineWidth = 0.8 * dpr;
-    ctx.stroke();
+    drawWaveBar(ctx, {
+      widthCss,
+      heightCss: height,
+      dpr,
+      ratio: isDragging ? dragRatio : currentRatio,
+      phase: getSharedWavePhase(),
+      amplitude,
+      wavelength,
+      thumbRadius,
+      trackThickness,
+      accentColor: colorOverride || cachedAccent,
+      trackColor: trackColorOverride || UNIFIED_WAVE.trackColor,
+      thumbBoost: isHovering || isDragging ? 1.2 : 0,
+      clear: true,
+    });
   }
 
   function renderSingleFrame() {
     updateCanvasResolution();
     const duration = player.duration > 0 ? player.duration : 0;
-    if (duration > 0) {
-      currentRatio = isDragging ? dragRatio : Math.min(1, Math.max(0, player.currentTime / duration));
+    if (isDragging) {
+      currentRatio = dragRatio;
+    } else if (duration > 0) {
+      currentRatio = syncSharedWaveRatio(
+        player.currentSong?.id ?? null,
+        player.currentTime / duration,
+        duration,
+        false,
+        1,
+        performance.now()
+      );
     } else {
       currentRatio = 0;
     }
@@ -187,14 +150,8 @@
   function loop(now: number) {
     if (!isAnimating) return;
 
-    const dt = Math.min(0.1, Math.max(0, (now - lastFrameTime) / 1000));
-    lastFrameTime = now;
-
-    if (player.isPlaying && !isDragging) {
-      wavePhase += dt * 5.0;
-    }
-
-    updateProgress(dt);
+    advanceSharedWaveClock(now, player.isPlaying && !isDragging);
+    updateProgress(now);
     drawWave();
 
     rafId = requestAnimationFrame(loop);
@@ -205,7 +162,6 @@
     if (shouldRun) {
       if (!isAnimating) {
         isAnimating = true;
-        lastFrameTime = performance.now();
         rafId = requestAnimationFrame(loop);
       }
     } else {
@@ -238,7 +194,7 @@
   });
 
   function handlePointerDown(e: PointerEvent) {
-    if (!canvasEl) return;
+    if (!interactive || !canvasEl) return;
     try {
       canvasEl.setPointerCapture(e.pointerId);
     } catch (_) {}
@@ -248,13 +204,13 @@
   }
 
   function handlePointerMove(e: PointerEvent) {
-    if (!isDragging) return;
+    if (!interactive || !isDragging) return;
     updateSeekFromPointer(e);
     drawWave();
   }
 
   function handlePointerUp(e: PointerEvent) {
-    if (!isDragging) return;
+    if (!interactive || !isDragging) return;
     if (canvasEl) {
       try {
         canvasEl.releasePointerCapture(e.pointerId);
@@ -330,15 +286,19 @@
   });
 </script>
 
-<div data-no-card-swipe="true" class="relative w-full flex items-center cursor-pointer touch-none select-none {className}" bind:this={containerEl}>
+<div
+  data-no-card-swipe={interactive ? 'true' : undefined}
+  class="relative w-full flex items-center select-none {interactive ? 'cursor-pointer touch-none' : 'pointer-events-none'} {className}"
+  bind:this={containerEl}
+>
   <canvas
     bind:this={canvasEl}
-    onpointerdown={handlePointerDown}
-    onpointermove={handlePointerMove}
-    onpointerup={handlePointerUp}
-    onpointercancel={handlePointerUp}
-    onmouseenter={() => { isHovering = true; if (!isAnimating && active) renderSingleFrame(); }}
-    onmouseleave={() => { isHovering = false; if (!isAnimating && active) renderSingleFrame(); }}
+    onpointerdown={interactive ? handlePointerDown : undefined}
+    onpointermove={interactive ? handlePointerMove : undefined}
+    onpointerup={interactive ? handlePointerUp : undefined}
+    onpointercancel={interactive ? handlePointerUp : undefined}
+    onmouseenter={interactive ? () => { isHovering = true; if (!isAnimating && active) renderSingleFrame(); } : undefined}
+    onmouseleave={interactive ? () => { isHovering = false; if (!isAnimating && active) renderSingleFrame(); } : undefined}
     class="w-full block"
   ></canvas>
 </div>

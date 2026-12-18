@@ -5,6 +5,7 @@
   import { player } from '../player.svelte';
   import { settings, THEMES } from '../settings.svelte';
   import { renderLyricCard } from '../shareCards';
+  import { extractSpotifyLyricsColor } from '../dominantColor';
   import ShareCardModal from './ShareCardModal.svelte';
   import { playlistStore } from '../playlistStore.svelte';
   import { likedStore } from '../likedStore.svelte';
@@ -54,6 +55,38 @@
   let lyricShareGenerating = $state(false);
   let showSleepTimerMenu = $state(false);
   let isStartingInstantJam = $state(false);
+  let lyricsBgColor = $state('#262834');
+  let lyricsColorReqId = 0;
+  let isMobileVideoCameoActive = $state(false);
+  let isDesktopVideoCameoActive = $state(false);
+
+  let spotifyLyricsOpen = $derived(settings.experimentalUi && player.showLyrics && isVisible);
+  let hideMobileHeroArt = $derived(
+    settings.experimentalUi &&
+      isVisible &&
+      isMobileMorphSettled &&
+      !player.showLyrics &&
+      mobileDrawer === null &&
+      isMobileVideoCameoActive
+  );
+  let hideDesktopHeroArt = $derived(
+    settings.experimentalUi && isVisible && !player.showLyrics && isDesktopVideoCameoActive
+  );
+
+  // Precompute dominant cover-art color whenever the track changes so Spotify Lyrics open instantly
+  $effect(() => {
+    const song = player.currentSong;
+    if (!song) return;
+    const reqId = ++lyricsColorReqId;
+    const localThumb = savedStore.getLocalThumbAssetUrl(song.id, song.thumb);
+    void extractSpotifyLyricsColor(song.id, song.thumb, localThumb, `${song.title} ${song.artist}`).then(
+      (hex) => {
+        if (reqId === lyricsColorReqId && hex) {
+          lyricsBgColor = hex;
+        }
+      }
+    );
+  });
 
   const sleepTimerLabel = $derived.by(() => {
     if (player.sleepTimerMode === 'end_of_track') return 'Track';
@@ -83,6 +116,50 @@
     }
   }
 
+  function pickShareLyricText(): string {
+    if (player.parsedLyrics.length > 0) {
+      const activeIdx = player.activeLyricIndex;
+      if (activeIdx >= 0 && player.parsedLyrics[activeIdx]?.text.trim()) {
+        return player.parsedLyrics[activeIdx].text.trim();
+      }
+      for (let i = Math.max(0, activeIdx); i < player.parsedLyrics.length; i++) {
+        const t = player.parsedLyrics[i]?.text.trim();
+        if (t) return t;
+      }
+      const first = player.parsedLyrics.find((l) => l.text.trim());
+      if (first) return first.text.trim();
+    }
+    if (player.lyrics.plain) {
+      const lines = player.lyrics.plain
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.length > 2 && !l.startsWith('['));
+      if (lines.length > 0) {
+        return lines.slice(0, lines[0].length < 28 && lines[1] ? 2 : 1).join(' ');
+      }
+    }
+    return cleanTitle || player.currentSong?.title || 'Listening on Vibes';
+  }
+
+  function handleShareButton() {
+    if (!player.currentSong) return;
+    void openLyricShareCard(pickShareLyricText());
+  }
+
+  function handleLyricLineSeek(time: number, idx: number) {
+    if (!Number.isFinite(time) || time < 0) return;
+    isUserScrollingLyrics = false;
+    if (userScrollTimeout) {
+      clearTimeout(userScrollTimeout);
+      userScrollTimeout = null;
+    }
+    lastActiveIndex = idx;
+    player.seek(time);
+    requestAnimationFrame(() => {
+      scrollToActiveLyric(idx, false);
+    });
+  }
+
   async function openLyricShareCard(rawText: string) {
     const clean = (rawText || '').trim();
     if (!clean || !player.currentSong) return;
@@ -90,7 +167,10 @@
     lyricShareGenerating = true;
     lyricShareOpen = true;
     try {
-      const accentHex = THEMES.find((t) => t.id === settings.accentTheme)?.bg ?? '#a855f7';
+      const accentHex =
+        settings.experimentalUi && lyricsBgColor
+          ? lyricsBgColor
+          : (THEMES.find((t) => t.id === settings.accentTheme)?.bg ?? '#a855f7');
       lyricShareBlob = await renderLyricCard({
         lyricText: clean,
         song: player.currentSong,
@@ -109,7 +189,8 @@
       isVisible &&
       isMobileMorphSettled &&
       mobileDrawer === null &&
-      !showMobilePlaylistMenu
+      !showMobilePlaylistMenu &&
+      !player.showLyrics
   );
   let desktopVideoEnabled = $derived(settings.experimentalUi && isVisible);
 
@@ -120,6 +201,27 @@
   let heroVinylEl = $state<HTMLDivElement | null>(null);
   let topChromeEl = $state<HTMLDivElement | null>(null);
   let bottomChromeEl = $state<HTMLDivElement | null>(null);
+  // Experimental pure-GPU shared-element refs
+  let morphCapsuleBgEl = $state<HTMLDivElement | null>(null);
+  let morphAuraEl = $state<HTMLDivElement | null>(null);
+  let morphSharedLayerEl = $state<HTMLDivElement | null>(null);
+  let morphTitleEl = $state<HTMLDivElement | null>(null);
+  let morphArtistEl = $state<HTMLDivElement | null>(null);
+  let morphPlayEl = $state<HTMLDivElement | null>(null);
+  let morphPlayHaloEl = $state<HTMLDivElement | null>(null);
+  let morphWaveCanvasEl = $state<HTMLCanvasElement | null>(null);
+  let fullTitleEl = $state<HTMLDivElement | null>(null);
+  let fullArtistEl = $state<HTMLDivElement | null>(null);
+  let fullPlayBtnEl = $state<HTMLDivElement | null>(null);
+  let fullWaveEl = $state<HTMLDivElement | null>(null);
+  let fullWaveTimestampsEl = $state<HTMLDivElement | null>(null);
+  let quickActionsEl = $state<HTMLDivElement | null>(null);
+  let progressGroupEl = $state<HTMLDivElement | null>(null);
+  let likeBtnEl = $state<HTMLButtonElement | null>(null);
+  let prevBtnEl = $state<HTMLButtonElement | null>(null);
+  let nextBtnEl = $state<HTMLButtonElement | null>(null);
+  let repeatBtnEl = $state<HTMLButtonElement | null>(null);
+  let bottomActionsEl = $state<HTMLDivElement | null>(null);
 
   let desktopPanel = $state<RightPanelMode | null>(null);
   let lastDesktopPanel = $state<RightPanelMode>('similar');
@@ -469,7 +571,9 @@
 
   function toggleLyrics() {
     player.showLyrics = !player.showLyrics;
-    navigationStore.showToastNotification(player.showLyrics ? 'Lyrics on' : 'Lyrics off', 1100, 'neutral');
+    if (!(isMobileView && settings.experimentalUi)) {
+      navigationStore.showToastNotification(player.showLyrics ? 'Lyrics on' : 'Lyrics off', 1100, 'neutral');
+    }
   }
 
   // Mobile sheet + horizontal queue drawer gestures (Direct GPU compositor + unlimited-FPS spring physics)
@@ -670,6 +774,7 @@
   onMount(() => {
     isMobileView = isMobile();
     mobilePlayerMorph.setOnDragStart(() => {
+      isMobileVideoCameoActive = false;
       if (mobileDrawer !== null || drawerRatio.similar < 0.99 || drawerRatio.collection < 0.99) {
         resetMobileDrawersImmediate();
       }
@@ -718,6 +823,15 @@
   });
 
   $effect(() => {
+    if (!isVisible || !isMobileMorphSettled || player.showLyrics || mobileDrawer !== null) {
+      isMobileVideoCameoActive = false;
+    }
+    if (!isVisible || player.showLyrics) {
+      isDesktopVideoCameoActive = false;
+    }
+  });
+
+  $effect(() => {
     const songId = player.currentSong?.id;
     if (settings.experimentalUi && (isVisible || isMobileMorphSettled) && songId) {
       void player.ensureVideoHighlightLoaded();
@@ -757,6 +871,7 @@
   });
 
   $effect(() => {
+    const exp = settings.experimentalUi;
     if (isMobileView && player.currentSong && heroArtSlotEl) {
       mobilePlayerMorph.setNowPlayingElements({
         sheetSurfaceEl,
@@ -765,6 +880,30 @@
         heroVinylEl,
         topChromeEl,
         bottomChromeEl,
+        morphCapsuleBgEl: exp ? morphCapsuleBgEl : null,
+        morphAuraEl: exp ? morphAuraEl : null,
+        morphSharedLayerEl: exp ? morphSharedLayerEl : null,
+        morphTitleEl: exp ? morphTitleEl : null,
+        morphArtistEl: exp ? morphArtistEl : null,
+        morphPlayEl: exp ? morphPlayEl : null,
+        morphPlayHaloEl: exp ? morphPlayHaloEl : null,
+        morphWaveCanvasEl: exp ? morphWaveCanvasEl : null,
+        fullTitleEl: exp ? fullTitleEl : null,
+        fullArtistEl: exp ? fullArtistEl : null,
+        fullPlayBtnEl: exp ? fullPlayBtnEl : null,
+        fullWaveEl: exp ? fullWaveEl : null,
+        fullWaveTimestampsEl: exp ? fullWaveTimestampsEl : null,
+        quickActionsEl: exp ? quickActionsEl : null,
+        progressGroupEl: exp ? progressGroupEl : null,
+        likeBtnEl: exp ? likeBtnEl : null,
+        prevBtnEl: exp ? prevBtnEl : null,
+        nextBtnEl: exp ? nextBtnEl : null,
+        repeatBtnEl: exp ? repeatBtnEl : null,
+        bottomActionsEl: exp ? bottomActionsEl : null,
+        getAudioProgress: () => (player.duration > 0 ? player.currentTime / player.duration : 0),
+        getAudioDuration: () => (player.duration > 0 ? player.duration : 0),
+        getIsPlaying: () => player.isPlaying,
+        getSongId: () => player.currentSong?.id ?? null,
       });
     } else if (!player.currentSong) {
       mobilePlayerMorph.setNowPlayingElements({
@@ -810,7 +949,7 @@
 
   function handleMobileTouchStart(e: TouchEvent) {
     const canTouchSheet = isVisible || mobilePlayerMorph.getProgress() > 0.08;
-    if (!isMobileView || !canTouchSheet || showMobilePlaylistMenu || isCreatingPlaylist || e.touches.length !== 1) {
+    if (!isMobileView || !canTouchSheet || showMobilePlaylistMenu || isCreatingPlaylist || spotifyLyricsOpen || e.touches.length !== 1) {
       swipeMode = 'none';
       return;
     }
@@ -839,7 +978,7 @@
 
   function handleMobileTouchMove(e: TouchEvent) {
     if (!isMobileView || e.touches.length !== 1 || swipeMode === 'ignored') return;
-    if (showMobilePlaylistMenu || isCreatingPlaylist) return;
+    if (showMobilePlaylistMenu || isCreatingPlaylist || spotifyLyricsOpen) return;
 
     const touch = e.touches[0];
     const dx = touch.clientX - swipeStartX;
@@ -1107,7 +1246,9 @@
     const nodeHeight = activeNode.offsetHeight;
     
     // Precise screen-space delta calculation independent of offsetParent or CSS transforms
-    const currentVisualOffset = (nodeRect.top - containerRect.top) - (containerHeight / 2) + (nodeHeight / 2);
+    // Spotify Experimental lyrics anchor active line slightly above center (~34%) for generous lookahead
+    const anchorRatio = isMobileView && settings.experimentalUi ? 0.34 : 0.5;
+    const currentVisualOffset = (nodeRect.top - containerRect.top) - (containerHeight * anchorRatio) + (nodeHeight / 2);
     const targetY = Math.max(0, lyricsContainerEl.scrollTop + currentVisualOffset);
 
     if (immediate) {
@@ -1412,13 +1553,29 @@
       ontouchcancel={handleMobileTouchEnd}
       onclickcapture={handleMobileClickCapture}
       class="w-full h-full flex flex-col justify-between items-center select-none font-sans relative overflow-visible"
-      style="padding-top: env(safe-area-inset-top, 0px); padding-bottom: max(env(safe-area-inset-bottom, 0px), 16px); touch-action: {mobileDrawer === null && !player.showLyrics ? 'none' : 'pan-y'};"
+      style="padding-top: env(safe-area-inset-top, 0px); padding-bottom: max(env(safe-area-inset-bottom, 0px), 12px); touch-action: {mobileDrawer === null && !player.showLyrics ? 'none' : 'pan-y'};"
     >
-      <!-- Morphing OLED Pure Black Sheet Surface (Rounded top corners during drag, 0px full screen when settled) -->
+      <!-- Pure OLED Sheet Surface (transform + opacity only in Experimental; zero clip-path!) -->
       <div
         bind:this={sheetSurfaceEl}
-        class="absolute inset-0 bg-black z-0 pointer-events-none overflow-hidden will-change-[opacity,border-radius]"
+        class="absolute inset-0 bg-black z-0 pointer-events-none overflow-hidden will-change-[transform,opacity]"
       ></div>
+
+      {#if settings.experimentalUi}
+        <!-- Static pre-sized capsule replica matching resting BottomPlayer (transform + opacity only!) -->
+        <div
+          bind:this={morphCapsuleBgEl}
+          class="absolute z-[2] rounded-2xl vibes-squircle bg-[#101016] shadow-[0_14px_38px_rgba(0,0,0,0.88),inset_0_1px_0_rgba(255,255,255,0.10)] pointer-events-none opacity-0 invisible will-change-[transform,opacity]"
+          aria-hidden="true"
+        ></div>
+
+        <!-- Subtle pre-baked radial accent glow behind rising artwork (transform + opacity only!) -->
+        <div
+          bind:this={morphAuraEl}
+          class="absolute top-0 left-0 z-[3] rounded-full pointer-events-none opacity-0 invisible will-change-[transform,opacity]"
+          aria-hidden="true"
+        ></div>
+      {/if}
 
       <!-- Full-Bleed Softly Dimmed Video Cameo (Mobile Experimental UI) -->
       <AmbientVideoBackdrop
@@ -1429,6 +1586,9 @@
         fallbackThumb={player.currentSong.thumb}
         isLoadingHighlight={player.isLoadingVideoHighlight}
         isPlaying={player.isPlaying}
+        onVideoCameoChange={(active) => {
+          isMobileVideoCameoActive = active;
+        }}
       />
 
       <!-- Top Action Row: Top-Left Down Chevron, Top-Center Context, Top-Right Similar Songs Arrow -->
@@ -1453,26 +1613,28 @@
           </span>
         </div>
 
-        <!-- Top Right: Arrow to Open Similar Songs List in w-12 column -->
+        <!-- Top Right: Classic Similar Songs Arrow (Experimental moves both list arrows to the bottom corners) -->
         <div class="w-12 h-full flex items-center justify-center flex-shrink-0">
-          <button
-            type="button"
-            onclick={() => openMobileDrawer('similar')}
-            class="w-10 h-10 rounded-full flex items-center justify-center text-neutral-400 hover:text-white active:scale-90 transition-[transform,color] duration-150 cursor-pointer"
-            aria-label="Open similar songs"
-          >
-            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
-            </svg>
-          </button>
+          {#if !settings.experimentalUi}
+            <button
+              type="button"
+              onclick={() => openMobileDrawer('similar')}
+              class="w-10 h-10 rounded-full flex items-center justify-center text-neutral-400 hover:text-white active:scale-90 transition-[transform,color] duration-150 cursor-pointer"
+              aria-label="Open similar songs"
+            >
+              <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
+              </svg>
+            </button>
+          {/if}
         </div>
       </div>
 
-      <!-- Main Art in the Centre (Tap for Synced Lyrics; Morphs seamlessly from BottomPlayer Vinyl Disc) -->
-      <div class="flex-1 w-full px-5 flex flex-col items-center justify-center min-h-0 my-auto py-2 relative z-20 overflow-visible">
+      <!-- Main Art in the Centre (Tap for Synced Lyrics; Morphs seamlessly from BottomPlayer) -->
+      <div class="flex-1 w-full px-5 flex flex-col items-center justify-center min-h-0 my-auto py-1 relative z-30 overflow-visible">
         <div
           bind:this={heroArtSlotEl}
-          class="relative w-[min(76vw,300px,38dvh)] aspect-square flex-shrink-0 my-1 overflow-visible"
+          class="relative {settings.experimentalUi ? 'w-[clamp(200px,min(76vw,35dvh),304px)]' : 'w-[min(76vw,300px,38dvh)]'} aspect-square flex-shrink-0 my-1 overflow-visible"
         >
         <div
           bind:this={heroArtTransformEl}
@@ -1481,10 +1643,10 @@
           tabindex="0"
           onclick={handleArtClick}
           onkeydown={(e) => { if (e.key === 'Enter') toggleLyrics(); }}
-          class="relative w-full h-full rounded-2xl overflow-hidden bg-[#0c0c0e] cursor-pointer will-change-[transform,border-radius]"
+          class="relative w-full h-full rounded-2xl overflow-hidden cursor-pointer will-change-transform {settings.experimentalUi && isMobileMorphSettled ? 'transition-[opacity,transform] ease-[cubic-bezier(0.22,1,0.36,1)] ' + (hideMobileHeroArt ? 'duration-1000 opacity-0 scale-[0.94] bg-transparent' : 'duration-700 opacity-100 scale-100 bg-[#0c0c0e]') : 'transition-none opacity-100 bg-[#0c0c0e]'}"
         >
           <!-- Album Art Image -->
-          <div class="w-full h-full {player.showLyrics ? 'brightness-[0.35] blur-md scale-105 will-change-[filter,transform]' : 'brightness-100 scale-100'} transition-[filter,transform] duration-300 ease-out">
+          <div class="w-full h-full {!settings.experimentalUi && player.showLyrics ? 'brightness-[0.35] blur-md scale-105 will-change-[filter,transform]' : 'brightness-100 scale-100'} transition-[filter,transform] duration-300 ease-out">
             <TrackImage
               src={player.currentSong.thumb}
               songId={player.currentSong.id}
@@ -1492,6 +1654,7 @@
               class="w-full h-full object-cover select-none pointer-events-none"
               iconClass="w-20 h-20 text-neutral-600"
               highQuality={true}
+              eager={true}
             />
           </div>
 
@@ -1516,53 +1679,52 @@
             </div>
           {/if}
 
-          <!-- Synchronized Lyrics Overlay -->
-          <div
-            class="absolute inset-0 z-20 flex flex-col justify-center items-center transition-[opacity,visibility] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] {player.showLyrics && isVisible ? 'opacity-100 visible pointer-events-auto' : 'opacity-0 invisible pointer-events-none'}"
-          >
-            <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <!-- Classic In-Artwork Lyrics Overlay (Experimental renders full-screen Spotify Lyrics instead) -->
+          {#if !settings.experimentalUi}
             <div
-              bind:this={lyricsContainerEl}
-              onwheel={onUserLyricsWheel}
-              ontouchstart={onUserLyricsTouchStart}
-              ontouchmove={onUserLyricsTouchMove}
-              class="w-full h-full overflow-y-auto px-6 py-24 flex flex-col items-center text-center gap-3 select-none no-scrollbar cursor-pointer"
-              style="-webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 14%, black 86%, transparent 100%); mask-image: linear-gradient(to bottom, transparent 0%, black 14%, black 86%, transparent 100%);"
+              class="absolute inset-0 z-20 flex flex-col justify-center items-center transition-[opacity,visibility] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] {player.showLyrics && isVisible ? 'opacity-100 visible pointer-events-auto' : 'opacity-0 invisible pointer-events-none'}"
             >
-              {#if player.parsedLyrics.length > 0}
-                {#each player.parsedLyrics as line, i}
-                  <!-- svelte-ignore a11y_click_events_have_key_events -->
-                  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-                  <p
-                    data-lyric-index={i}
-                    onclick={(e) => {
-                      const txt = line.text.trim();
-                      if (!txt) return;
-                      e.stopPropagation();
-                      void openLyricShareCard(txt);
-                    }}
-                    title={line.text.trim() ? 'Tap to create lyric card' : undefined}
-                    class="w-full px-3 py-1.5 text-center leading-relaxed transition-[color,opacity,transform] duration-300 text-sm font-normal tracking-wide select-none {line.text.trim() ? 'pointer-events-auto cursor-pointer hover:text-white/90 active:scale-[0.98]' : 'pointer-events-none'} {player.activeLyricIndex === i ? 'text-white opacity-100 [text-shadow:0_2px_12px_rgba(255,255,255,0.45)]' : 'text-white/35 opacity-70'}"
-                  >
-                    {line.text.trim() || '• • •'}
-                  </p>
-                {/each}
-              {:else if player.lyrics.plain}
-                <div class="whitespace-pre-line text-xs text-neutral-300 max-w-full px-4 leading-relaxed font-normal my-auto select-none pointer-events-none">
-                  {player.lyrics.plain}
-                </div>
-              {:else if player.isLoadingLyrics}
-                <div class="flex flex-col items-center justify-center my-auto gap-2 text-neutral-400 select-none pointer-events-none">
-                  <div class="w-6 h-6 border-2 border-accent border-t-transparent rounded-full animate-spin"></div>
-                  <span class="text-xs font-mono">LOADING LYRICS...</span>
-                </div>
-              {:else}
-                <div class="flex items-center justify-center my-auto text-neutral-400 select-none pointer-events-none">
-                  <p class="text-xs font-mono tracking-wider">NO LYRICS AVAILABLE</p>
-                </div>
-              {/if}
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <div
+                bind:this={lyricsContainerEl}
+                onwheel={onUserLyricsWheel}
+                ontouchstart={onUserLyricsTouchStart}
+                ontouchmove={onUserLyricsTouchMove}
+                class="w-full h-full overflow-y-auto px-6 py-24 flex flex-col items-center text-center gap-3 select-none no-scrollbar cursor-pointer"
+                style="-webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 14%, black 86%, transparent 100%); mask-image: linear-gradient(to bottom, transparent 0%, black 14%, black 86%, transparent 100%);"
+              >
+                {#if player.parsedLyrics.length > 0}
+                  {#each player.parsedLyrics as line, i}
+                    <!-- svelte-ignore a11y_click_events_have_key_events -->
+                    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+                    <p
+                      data-lyric-index={i}
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        handleLyricLineSeek(line.time, i);
+                      }}
+                      class="w-full px-3 py-1.5 text-center leading-relaxed transition-[color,opacity,transform] duration-300 text-sm font-normal tracking-wide select-none cursor-pointer hover:text-white/90 active:scale-[0.98] {player.activeLyricIndex === i ? 'text-white opacity-100 [text-shadow:0_2px_12px_rgba(255,255,255,0.45)]' : 'text-white/35 opacity-70'}"
+                    >
+                      {line.text.trim() || '• • •'}
+                    </p>
+                  {/each}
+                {:else if player.lyrics.plain}
+                  <div class="whitespace-pre-line text-xs text-neutral-300 max-w-full px-4 leading-relaxed font-normal my-auto select-none pointer-events-none">
+                    {player.lyrics.plain}
+                  </div>
+                {:else if player.isLoadingLyrics}
+                  <div class="flex flex-col items-center justify-center my-auto gap-2 text-neutral-400 select-none pointer-events-none">
+                    <div class="w-6 h-6 border-2 border-accent border-t-transparent rounded-full animate-spin"></div>
+                    <span class="text-xs font-mono">LOADING LYRICS...</span>
+                  </div>
+                {:else}
+                  <div class="flex items-center justify-center my-auto text-neutral-400 select-none pointer-events-none">
+                    <p class="text-xs font-mono tracking-wider">NO LYRICS AVAILABLE</p>
+                  </div>
+                {/if}
+              </div>
             </div>
-          </div>
+          {/if}
         </div>
         </div>
       </div>
@@ -1572,28 +1734,29 @@
       {#if settings.experimentalUi}
         <!-- Experimental Mobile Layout: Centered Title & Artist + Sleep Timer / Instant Jam / Download -->
         <div class="w-full max-w-sm px-5 flex flex-col items-center text-center min-w-0 flex-shrink-0">
-          <div class="relative w-full overflow-hidden">
+          <div bind:this={fullTitleEl} class="relative w-full overflow-hidden text-xl sm:text-2xl leading-tight">
             {#if isTitleOverflowing}
               <div
                 class="flex items-center gap-8 whitespace-nowrap marquee-track"
                 style="animation-duration: {marqueeTitleDuration}s; animation-play-state: {isVisible && (mobileDrawer === null || drawerAnimating.similar || drawerAnimating.collection) ? 'running' : 'paused'};"
               >
-                <h2 class="text-xl sm:text-2xl font-bold text-white tracking-tight leading-tight">{cleanTitle}</h2>
-                <h2 class="text-xl sm:text-2xl font-bold text-white tracking-tight leading-tight">{cleanTitle}</h2>
+                <h2 class="text-xl sm:text-2xl font-semibold text-white tracking-tight leading-tight">{cleanTitle}</h2>
+                <h2 class="text-xl sm:text-2xl font-semibold text-white tracking-tight leading-tight">{cleanTitle}</h2>
               </div>
             {:else}
-              <h2 class="text-xl sm:text-2xl font-bold text-white tracking-tight truncate w-full text-center leading-tight">
+              <h2 class="text-xl sm:text-2xl font-semibold text-white tracking-tight truncate w-full text-center leading-tight">
                 {cleanTitle}
               </h2>
             {/if}
           </div>
 
           <div
+            bind:this={fullArtistEl}
             role="button"
             tabindex="0"
             onclick={() => player.currentSong && navigationStore.openArtistByName(player.currentSong.artist, player.currentSong.artist_id)}
             onkeydown={(e) => { if (e.key === 'Enter' && player.currentSong) navigationStore.openArtistByName(player.currentSong.artist, player.currentSong.artist_id); }}
-            class="relative w-full overflow-hidden mt-1 cursor-pointer group"
+            class="relative w-full overflow-hidden mt-1 cursor-pointer group text-sm leading-tight"
             title="Open artist"
           >
             {#if isArtistOverflowing}
@@ -1611,58 +1774,105 @@
             {/if}
           </div>
 
-          <!-- Quick Action Row: Sleep Timer · Instant Jam · Download -->
-          <div class="w-full flex items-center justify-center gap-2.5 mt-4 relative">
+          <!-- Quick Action Row: 6 Icon-Only Buttons (Sleep · Jam · Save · Playlist · Lyrics · Share) -->
+          <div bind:this={quickActionsEl} class="w-full flex items-center justify-between gap-2 mt-[clamp(12px,2.2dvh,20px)] relative will-change-[transform,opacity]">
+            <!-- 1. Sleep Timer -->
             <button
               type="button"
               onclick={() => (showSleepTimerMenu = !showSleepTimerMenu)}
-              class="h-9 px-3.5 rounded-full vibes-squircle backdrop-blur-xl text-xs font-medium inline-flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 {player.sleepTimerMode !== 'off'
+              class="relative w-11 h-11 rounded-full vibes-squircle inline-flex items-center justify-center transition-[transform,background-color,color] duration-150 cursor-pointer active:scale-90 {player.sleepTimerMode !== 'off'
                 ? 'bg-accent/22 text-accent'
-                : 'bg-white/[0.08] hover:bg-white/[0.14] text-neutral-200'}"
-              aria-label="Sleep timer"
-              title="Sleep timer"
+                : 'bg-white/[0.08] hover:bg-white/[0.15] text-neutral-100'}"
+              aria-label={player.sleepTimerMode !== 'off' ? `Sleep timer (${sleepTimerLabel})` : 'Sleep timer'}
+              title={player.sleepTimerMode !== 'off' ? `Sleep timer: ${sleepTimerLabel}` : 'Sleep timer'}
             >
-              <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <svg class="w-[19px] h-[19px]" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z" />
               </svg>
-              <span class="tabular-nums">{sleepTimerLabel}</span>
+              {#if player.sleepTimerMode !== 'off'}
+                <span class="absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-accent"></span>
+              {/if}
             </button>
 
+            <!-- 2. Instant Jam -->
             <button
               type="button"
               onclick={() => void handleInstantJam()}
               disabled={isStartingInstantJam}
-              class="h-9 px-3.5 rounded-full vibes-squircle backdrop-blur-xl text-xs font-medium inline-flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 disabled:opacity-50 {jamStore.status === 'connected'
+              class="relative w-11 h-11 rounded-full vibes-squircle inline-flex items-center justify-center transition-[transform,background-color,color] duration-150 cursor-pointer active:scale-90 disabled:opacity-50 {jamStore.status === 'connected'
                 ? 'bg-emerald-500/20 text-emerald-300'
-                : 'bg-white/[0.08] hover:bg-white/[0.14] text-neutral-200'}"
-              aria-label="Instant Jam"
-              title={jamStore.status === 'connected' ? 'Open live Jam room' : 'Start Instant Jam & copy link'}
+                : 'bg-white/[0.08] hover:bg-white/[0.15] text-neutral-100'}"
+              aria-label={jamStore.status === 'connected' ? `Live Jam (${jamStore.peerCount})` : 'Start Instant Jam'}
+              title={jamStore.status === 'connected' ? `Live Jam (${jamStore.peerCount})` : 'Start Instant Jam & copy link'}
             >
               {#if isStartingInstantJam}
-                <div class="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin"></div>
-              {:else if jamStore.status === 'connected'}
-                <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                <div class="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin"></div>
               {:else}
-                <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <svg class="w-[19px] h-[19px]" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M8.5 16.5a5 5 0 010-7m7 7a5 5 0 000-7M5 20a10 10 0 010-14m14 14a10 10 0 000-14" />
-                  <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+                  <circle cx="12" cy="12" r="1.6" fill="currentColor" />
                 </svg>
+                {#if jamStore.status === 'connected'}
+                  <span class="absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                {/if}
               {/if}
-              <span>{jamStore.status === 'connected' ? `Jam · ${jamStore.peerCount}` : 'Jam'}</span>
             </button>
 
+            <!-- 3. Save / Download -->
             <button
               type="button"
               onclick={() => player.toggleDownload()}
               disabled={player.isDownloading}
-              class="h-9 px-3.5 rounded-full vibes-squircle backdrop-blur-xl text-xs font-medium inline-flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 disabled:opacity-50 {player.isCached
+              class="w-11 h-11 rounded-full vibes-squircle inline-flex items-center justify-center transition-[transform,background-color,color] duration-150 cursor-pointer active:scale-90 disabled:opacity-50 {player.isCached
                 ? 'bg-accent/22 text-accent'
-                : 'bg-white/[0.08] hover:bg-white/[0.14] text-neutral-200'}"
-              aria-label="Download song"
+                : 'bg-white/[0.08] hover:bg-white/[0.15] text-neutral-100'}"
+              aria-label={player.isCached ? 'Saved offline' : 'Download song'}
               title={player.isCached ? 'Saved offline' : 'Download offline'}
             >
-              <DownloadIcon isDownloading={player.isDownloading} isSaved={player.isCached} size={15} strokeWidth={2.2} />
-              <span>{player.isCached ? 'Saved' : 'Save'}</span>
+              <DownloadIcon isDownloading={player.isDownloading} isSaved={player.isCached} size={19} strokeWidth={2.1} />
+            </button>
+
+            <!-- 4. Playlist -->
+            <button
+              type="button"
+              onclick={() => (showMobilePlaylistMenu = true)}
+              class="w-11 h-11 rounded-full vibes-squircle inline-flex items-center justify-center transition-[transform,background-color,color] duration-150 cursor-pointer active:scale-90 {isCurrentSongInAnyPlaylist
+                ? 'bg-accent/22 text-accent'
+                : 'bg-white/[0.08] hover:bg-white/[0.15] text-neutral-100'}"
+              aria-label="Add to playlist"
+              title="Add to playlist"
+            >
+              <svg class="w-[19px] h-[19px]" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h12M4 12h12M4 18h7M18 13v6m-3-3h6" />
+              </svg>
+            </button>
+
+            <!-- 5. Lyrics -->
+            <button
+              type="button"
+              onclick={toggleLyrics}
+              class="w-11 h-11 rounded-full vibes-squircle inline-flex items-center justify-center transition-[transform,background-color,color] duration-150 cursor-pointer active:scale-90 {player.showLyrics
+                ? 'bg-white text-black'
+                : 'bg-white/[0.08] hover:bg-white/[0.15] text-neutral-100'}"
+              aria-label={player.showLyrics ? 'Close lyrics' : 'Show lyrics'}
+              title={player.showLyrics ? 'Close lyrics' : 'Lyrics'}
+            >
+              <svg class="w-[19px] h-[19px]" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.25h9m-9 3.75h5.25M5.25 19.5l1.5-3.75H5.25A2.25 2.25 0 013 13.5v-6A2.25 2.25 0 015.25 5.25h13.5A2.25 2.25 0 0121 7.5v6a2.25 2.25 0 01-2.25 2.25H10.5l-5.25 3.75z" />
+              </svg>
+            </button>
+
+            <!-- 6. Share Story Card -->
+            <button
+              type="button"
+              onclick={handleShareButton}
+              class="w-11 h-11 rounded-full vibes-squircle inline-flex items-center justify-center transition-[transform,background-color,color] duration-150 cursor-pointer active:scale-90 bg-white/[0.08] hover:bg-white/[0.15] text-neutral-100"
+              aria-label="Share song card"
+              title="Share story card"
+            >
+              <svg class="w-[19px] h-[19px]" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 12v7a2 2 0 002 2h12a2 2 0 002-2v-7M16 6l-4-4-4 4M12 2v13" />
+              </svg>
             </button>
           </div>
         </div>
@@ -1727,29 +1937,29 @@
       {/if}
 
       <!-- Below Artist: Animated Wave Progress Bar & Time Stamps -->
-      <div class="w-full max-w-sm px-4 mt-3 flex flex-col gap-1.5 flex-shrink-0">
-        <WaveProgressBar
-          height={24}
-          amplitude={3.0}
-          wavelength={24}
-          thumbRadius={5}
-          class="w-full"
-          active={isVisible && (mobileDrawer === null || drawerAnimating.similar || drawerAnimating.collection)}
-        />
+      <div bind:this={progressGroupEl} class="w-full max-w-sm px-4 mt-[clamp(10px,1.8dvh,16px)] flex flex-col gap-1.5 flex-shrink-0">
+        <div bind:this={fullWaveEl} class="w-full">
+          <WaveProgressBar
+            height={24}
+            class="w-full"
+            active={isVisible && (!settings.experimentalUi || isMobileMorphSettled) && (mobileDrawer === null || drawerAnimating.similar || drawerAnimating.collection)}
+          />
+        </div>
 
         <!-- Below Progress Line: Time Stamps -->
-        <div class="flex items-center justify-between text-xs font-mono text-neutral-400 select-none px-0.5">
+        <div bind:this={fullWaveTimestampsEl} class="flex items-center justify-between text-xs font-mono text-neutral-400 select-none px-0.5 will-change-[transform,opacity]">
           <span>{formatTime(player.currentTime)}</span>
           <span>{formatTime(player.duration)}</span>
         </div>
       </div>
 
       <!-- Below Time Stamps: Main 5 Controls -->
-      <div class="w-full max-w-sm px-4 mt-2 flex items-center justify-between select-none flex-shrink-0">
+      <div class="w-full max-w-sm px-4 mt-[clamp(6px,1.4dvh,12px)] flex items-center justify-between select-none flex-shrink-0">
         <!-- 1. Heart / Like -->
         <button
+          bind:this={likeBtnEl}
           onclick={() => player.toggleLike()}
-          class="w-11 h-11 rounded-full flex items-center justify-center text-neutral-400 active:scale-90 transition-[transform,color] duration-150 cursor-pointer {player.isLiked ? 'text-accent' : ''}"
+          class="w-11 h-11 rounded-full flex items-center justify-center text-neutral-400 active:scale-90 transition-[transform,color] duration-150 cursor-pointer will-change-[transform,opacity] {player.isLiked ? 'text-accent' : ''}"
           aria-label={player.isLiked ? 'Unlike' : 'Like'}
         >
           <HeartIcon isLiked={player.isLiked} size={24} strokeWidth={2} />
@@ -1757,8 +1967,9 @@
 
         <!-- 2. Previous Track -->
         <button
+          bind:this={prevBtnEl}
           onclick={() => player.prev()}
-          class="w-12 h-12 rounded-full flex items-center justify-center text-white active:scale-90 transition-transform duration-150 cursor-pointer"
+          class="w-12 h-12 rounded-full flex items-center justify-center text-white active:scale-90 transition-transform duration-150 cursor-pointer will-change-[transform,opacity]"
           aria-label="Previous track"
         >
           <PrevIcon size={28} />
@@ -1770,17 +1981,20 @@
           class="text-white hover:scale-105 active:scale-90 transition-transform duration-150 cursor-pointer flex items-center justify-center flex-shrink-0 p-2 mx-2"
           aria-label={player.isPlaying ? 'Pause' : 'Play'}
         >
-          <PlayPauseIcon
-            isPlaying={player.isPlaying}
-            isLoading={player.isLoading}
-            size={64}
-          />
+          <div bind:this={fullPlayBtnEl} class="inline-flex items-center justify-center w-16 h-16 flex-shrink-0">
+            <PlayPauseIcon
+              isPlaying={player.isPlaying}
+              isLoading={player.isLoading}
+              size={64}
+            />
+          </div>
         </button>
 
         <!-- 4. Next Track -->
         <button
+          bind:this={nextBtnEl}
           onclick={() => player.next()}
-          class="w-12 h-12 rounded-full flex items-center justify-center text-white active:scale-90 transition-transform duration-150 cursor-pointer"
+          class="w-12 h-12 rounded-full flex items-center justify-center text-white active:scale-90 transition-transform duration-150 cursor-pointer will-change-[transform,opacity]"
           aria-label="Next track"
         >
           <NextIcon size={28} />
@@ -1788,45 +2002,261 @@
 
         <!-- 5. Repeat / Shuffle Mode -->
         <button
+          bind:this={repeatBtnEl}
           onclick={() => player.toggleRepeat()}
-          class="w-11 h-11 rounded-full flex items-center justify-center text-neutral-400 active:scale-90 transition-[transform,color] duration-150 cursor-pointer {player.repeatMode !== 'off' ? 'text-accent' : ''}"
+          class="w-11 h-11 rounded-full flex items-center justify-center text-neutral-400 active:scale-90 transition-[transform,color] duration-150 cursor-pointer will-change-[transform,opacity] {player.repeatMode !== 'off' ? 'text-accent' : ''}"
           aria-label="Toggle repeat or shuffle mode"
         >
           <RepeatIcon mode={player.repeatMode} size={33} />
         </button>
       </div>
 
-      <!-- Bottom Row: Center Playlist Button & Bottom-Right Collection Songs Arrow -->
-      <div class="w-full h-12 mt-2 flex items-center justify-between select-none flex-shrink-0 z-20">
-        <div class="w-12 h-full flex-shrink-0"></div>
-
-        <button
-          type="button"
-          onclick={() => (showMobilePlaylistMenu = true)}
-          class="w-12 h-12 rounded-full flex items-center justify-center transition-[transform,color] duration-150 cursor-pointer active:scale-90 {isCurrentSongInAnyPlaylist ? 'text-accent' : 'text-neutral-400 hover:text-white'}"
-          aria-label="Add to playlist"
-        >
-          <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h10" />
-          </svg>
-        </button>
-
-        <div class="w-12 h-full flex items-center justify-center flex-shrink-0">
-          {#if hasCollectionContext}
+      <!-- Bottom Row: Experimental = Bottom-Left Similar Songs & Bottom-Right Collection Arrows; Classic = Center Playlist + Bottom-Right Arrow -->
+      <div bind:this={bottomActionsEl} class="w-full h-12 mt-2 px-1 flex items-center justify-between select-none flex-shrink-0 z-20 will-change-[transform,opacity]">
+        {#if settings.experimentalUi}
+          <div class="w-12 h-full flex items-center justify-center flex-shrink-0">
             <button
               type="button"
-              onclick={() => openMobileDrawer('collection')}
+              onclick={() => openMobileDrawer('similar')}
               class="w-10 h-10 rounded-full flex items-center justify-center text-neutral-400 hover:text-white active:scale-90 transition-[transform,color] duration-150 cursor-pointer"
-              aria-label="Open {collectionTitle}"
+              aria-label="Open similar songs"
+              title="Similar songs"
             >
               <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
               </svg>
             </button>
-          {/if}
+          </div>
+
+          <div class="flex-1"></div>
+
+          <div class="w-12 h-full flex items-center justify-center flex-shrink-0">
+            {#if hasCollectionContext}
+              <button
+                type="button"
+                onclick={() => openMobileDrawer('collection')}
+                class="w-10 h-10 rounded-full flex items-center justify-center text-neutral-400 hover:text-white active:scale-90 transition-[transform,color] duration-150 cursor-pointer"
+                aria-label="Open {collectionTitle}"
+                title={collectionTitle}
+              >
+                <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
+                </svg>
+              </button>
+            {/if}
+          </div>
+        {:else}
+          <div class="w-12 h-full flex-shrink-0"></div>
+
+          <button
+            type="button"
+            onclick={() => (showMobilePlaylistMenu = true)}
+            class="w-12 h-12 rounded-full flex items-center justify-center transition-[transform,color] duration-150 cursor-pointer active:scale-90 {isCurrentSongInAnyPlaylist ? 'text-accent' : 'text-neutral-400 hover:text-white'}"
+            aria-label="Add to playlist"
+          >
+            <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h10" />
+            </svg>
+          </button>
+
+          <div class="w-12 h-full flex items-center justify-center flex-shrink-0">
+            {#if hasCollectionContext}
+              <button
+                type="button"
+                onclick={() => openMobileDrawer('collection')}
+                class="w-10 h-10 rounded-full flex items-center justify-center text-neutral-400 hover:text-white active:scale-90 transition-[transform,color] duration-150 cursor-pointer"
+                aria-label="Open {collectionTitle}"
+              >
+                <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
+                </svg>
+              </button>
+            {/if}
+          </div>
+        {/if}
+      </div>
+      </div>
+
+      {#if settings.experimentalUi}
+        <!-- Shared-Element Flight Clones (1:1 from miniplayer: Title, Artist, Play/Pause, WaveProgressBar) -->
+        <div
+          bind:this={morphSharedLayerEl}
+          class="absolute inset-0 z-[35] pointer-events-none overflow-hidden invisible opacity-0"
+          aria-hidden="true"
+        >
+          <div
+            bind:this={morphTitleEl}
+            class="absolute top-0 left-0 inline-block max-w-[min(calc(100vw-2.5rem),21.5rem)] text-xl sm:text-2xl font-semibold text-white tracking-tight leading-tight whitespace-nowrap truncate origin-center will-change-[transform,opacity]"
+          >
+            {cleanTitle}
+          </div>
+          <div
+            bind:this={morphArtistEl}
+            class="absolute top-0 left-0 inline-block max-w-[min(calc(100vw-2.5rem),21.5rem)] text-sm font-medium text-neutral-400 leading-tight whitespace-nowrap truncate origin-center will-change-[transform,opacity]"
+          >
+            {cleanArtist}
+          </div>
+          <canvas
+            bind:this={morphWaveCanvasEl}
+            data-morph-wave="true"
+            class="absolute top-0 left-0 block pointer-events-none origin-top-left will-change-transform"
+          ></canvas>
+          <div
+            bind:this={morphPlayEl}
+            class="absolute top-0 left-0 w-16 h-16 flex items-center justify-center text-white origin-center will-change-[transform,opacity]"
+          >
+            <div
+              bind:this={morphPlayHaloEl}
+              class="absolute inset-[-10px] rounded-full pointer-events-none opacity-0 will-change-[transform,opacity]"
+            ></div>
+            <PlayPauseIcon
+              isPlaying={player.isPlaying}
+              isLoading={player.isLoading}
+              size={64}
+              paused={!isVisible && !isMobileMorphSettled}
+            />
+          </div>
         </div>
-      </div>
-      </div>
+      {/if}
+
+      <!-- Fullscreen Spotify-Style Solid Dominant-Color Lyrics (Mobile Experimental UI) -->
+      {#if settings.experimentalUi}
+        <div
+          class="absolute inset-0 z-[45] flex flex-col justify-between transition-[opacity,transform,visibility,background-color] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-[transform,opacity] {spotifyLyricsOpen ? 'opacity-100 translate-y-0 visible pointer-events-auto' : 'opacity-0 translate-y-6 invisible pointer-events-none'}"
+          style="background-color: {lyricsBgColor}; padding-top: env(safe-area-inset-top, 0px); padding-bottom: max(env(safe-area-inset-bottom, 0px), 16px);"
+          aria-hidden={!spotifyLyricsOpen}
+        >
+          <!-- Minimal Spotify Lyrics Header -->
+          <div class="flex items-center justify-between gap-3 px-5 pt-3 pb-3 flex-shrink-0">
+            <div class="flex items-center gap-3 min-w-0 flex-1">
+              <div class="w-11 h-11 rounded-xl vibes-squircle overflow-hidden bg-black/25 flex-shrink-0 shadow-[0_8px_22px_rgba(0,0,0,0.28)]">
+                <TrackImage
+                  src={player.currentSong.thumb}
+                  songId={player.currentSong.id}
+                  alt={player.currentSong.title}
+                  class="w-full h-full object-cover"
+                  highQuality={true}
+                  eager={spotifyLyricsOpen}
+                />
+              </div>
+              <div class="flex flex-col min-w-0 flex-1">
+                <span class="text-[15px] font-bold text-white leading-tight truncate">{cleanTitle}</span>
+                <span class="text-xs font-medium text-white/75 leading-tight truncate mt-0.5">{cleanArtist}</span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onclick={() => (player.showLyrics = false)}
+              class="w-10 h-10 rounded-full bg-black/22 hover:bg-black/35 text-white flex items-center justify-center active:scale-90 transition-[transform,background-color] duration-150 cursor-pointer flex-shrink-0"
+              aria-label="Close lyrics"
+              title="Close lyrics"
+            >
+              <BackIcon size={22} strokeWidth={2.3} direction="down" />
+            </button>
+          </div>
+
+          <!-- Huge Bold Left-Aligned Scrollable Lyrics Canvas -->
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div
+            bind:this={lyricsContainerEl}
+            onwheel={onUserLyricsWheel}
+            ontouchstart={onUserLyricsTouchStart}
+            ontouchmove={onUserLyricsTouchMove}
+            class="flex-1 w-full overflow-y-auto px-6 pt-8 pb-28 flex flex-col gap-4 select-none no-scrollbar"
+            style="-webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 7%, black 90%, transparent 100%); mask-image: linear-gradient(to bottom, transparent 0%, black 7%, black 90%, transparent 100%); touch-action: pan-y;"
+          >
+            {#if player.parsedLyrics.length > 0}
+              {#each player.parsedLyrics as line, i}
+                {@const isActive = player.activeLyricIndex === i}
+                {@const isPast = player.activeLyricIndex > i}
+                {@const text = line.text.trim()}
+                <!-- svelte-ignore a11y_click_events_have_key_events -->
+                <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+                <p
+                  data-lyric-index={i}
+                  onclick={() => handleLyricLineSeek(line.time, i)}
+                  class="w-full text-left font-bold text-[25px] sm:text-[30px] leading-[1.28] tracking-[-0.02em] origin-left transition-[color,opacity,transform] duration-250 ease-out cursor-pointer active:opacity-85 {isActive ? 'text-white opacity-100 scale-[1.015]' : isPast ? 'text-white/58 opacity-95 scale-100' : 'text-white/40 opacity-90 scale-100'}"
+                >
+                  {#if text}
+                    {text}
+                  {:else}
+                    <span class="inline-flex items-center gap-2 py-1">
+                      <span class="w-2.5 h-2.5 rounded-full bg-current {isActive && player.isPlaying ? 'animate-pulse' : ''}"></span>
+                      <span class="w-2.5 h-2.5 rounded-full bg-current {isActive && player.isPlaying ? 'animate-pulse [animation-delay:180ms]' : ''}"></span>
+                      <span class="w-2.5 h-2.5 rounded-full bg-current {isActive && player.isPlaying ? 'animate-pulse [animation-delay:360ms]' : ''}"></span>
+                    </span>
+                  {/if}
+                </p>
+              {/each}
+            {:else if player.lyrics.plain}
+              <div class="whitespace-pre-line text-left text-[24px] font-bold leading-[1.34] tracking-[-0.02em] text-white/94 pb-8 select-none">
+                {player.lyrics.plain}
+              </div>
+            {:else if player.isLoadingLyrics}
+              <div class="flex flex-col items-start justify-center my-auto gap-3 text-white/85">
+                <div class="w-7 h-7 border-[3px] border-white border-t-transparent rounded-full animate-spin"></div>
+                <span class="text-xl font-extrabold tracking-tight">Loading lyrics…</span>
+              </div>
+            {:else}
+              <div class="flex flex-col items-start justify-center my-auto gap-1.5 text-white/85">
+                <p class="text-2xl font-extrabold tracking-tight leading-tight">No lyrics yet for this track.</p>
+                <p class="text-sm font-medium text-white/60">Tap below to head back to the player.</p>
+              </div>
+            {/if}
+          </div>
+
+          <!-- Compact Spotify Playback Footer on Same Solid Dominant Color -->
+          <div class="w-full px-6 pt-3 pb-1 flex flex-col gap-2.5 flex-shrink-0">
+            <div class="flex flex-col gap-1">
+              <WaveProgressBar
+                height={20}
+                amplitude={2.2}
+                wavelength={22}
+                thumbRadius={5}
+                trackThickness={3}
+                colorOverride="#ffffff"
+                trackColorOverride="rgba(255,255,255,0.28)"
+                class="w-full"
+                active={spotifyLyricsOpen}
+              />
+              <div class="flex items-center justify-between text-[11px] font-mono text-white/75 select-none px-0.5">
+                <span>{formatTime(player.currentTime)}</span>
+                <span>{formatTime(player.duration)}</span>
+              </div>
+            </div>
+
+            <div class="flex items-center justify-center gap-8 pt-0.5">
+              <button
+                type="button"
+                onclick={() => player.prev()}
+                class="w-11 h-11 rounded-full flex items-center justify-center text-white/90 hover:text-white active:scale-90 transition-transform cursor-pointer"
+                aria-label="Previous track"
+              >
+                <PrevIcon size={26} />
+              </button>
+
+              <button
+                type="button"
+                onclick={() => player.togglePlay()}
+                class="w-14 h-14 rounded-full bg-white text-black shadow-[0_10px_28px_rgba(0,0,0,0.28)] flex items-center justify-center active:scale-92 transition-transform cursor-pointer"
+                aria-label={player.isPlaying ? 'Pause' : 'Play'}
+              >
+                <PlayPauseIcon isPlaying={player.isPlaying} isLoading={player.isLoading} size={28} />
+              </button>
+
+              <button
+                type="button"
+                onclick={() => player.next()}
+                class="w-11 h-11 rounded-full flex items-center justify-center text-white/90 hover:text-white active:scale-90 transition-transform cursor-pointer"
+                aria-label="Next track"
+              >
+                <NextIcon size={26} />
+              </button>
+            </div>
+          </div>
+        </div>
+      {/if}
 
       <!-- Clipped Horizontal Drawer Layer (Similar Songs & Collection Queue) -->
       <div class="absolute inset-0 z-40 overflow-hidden pointer-events-none">
@@ -1933,6 +2363,9 @@
       fallbackThumb={player.currentSong.thumb}
       isLoadingHighlight={player.isLoadingVideoHighlight}
       isPlaying={player.isPlaying}
+      onVideoCameoChange={(active) => {
+        isDesktopVideoCameoActive = active;
+      }}
     />
 
     <!-- Top Bar Action Row: Now Playing Context Indicator on Left, Similar Songs Arrow on Right -->
@@ -1989,7 +2422,7 @@
           tabindex="0"
           onclick={handleArtClick}
           onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleLyrics(); } }}
-          class="relative aspect-square rounded-2xl overflow-hidden bg-[#0c0c0e] shadow-2xl cursor-pointer transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] min-h-[160px]"
+          class="relative aspect-square rounded-2xl overflow-hidden cursor-pointer transition-[opacity,transform,width,height,max-width,max-height,box-shadow] ease-[cubic-bezier(0.22,1,0.36,1)] min-h-[160px] {hideDesktopHeroArt ? 'duration-1000 opacity-0 scale-[0.94] bg-transparent shadow-none' : 'duration-700 opacity-100 scale-100 bg-[#0c0c0e] shadow-2xl'}"
           style={showDesktopPanel
             ? 'width: min(320px, calc(100vh - 300px), 100%); height: min(320px, calc(100vh - 300px), 100%); max-width: min(100%, 320px); max-height: calc(100vh - 300px);'
             : 'width: min(420px, calc(100vh - 300px), 100%); height: min(420px, calc(100vh - 300px), 100%); max-width: min(100%, 420px); max-height: calc(100vh - 300px);'}
@@ -2032,13 +2465,10 @@
                   <p
                     data-lyric-index={i}
                     onclick={(e) => {
-                      const txt = line.text.trim();
-                      if (!txt) return;
                       e.stopPropagation();
-                      void openLyricShareCard(txt);
+                      handleLyricLineSeek(line.time, i);
                     }}
-                    title={line.text.trim() ? 'Click to create lyric card' : undefined}
-                    class="w-full max-w-sm sm:max-w-md px-3 py-1.5 text-center leading-relaxed transition-[color,opacity,transform] duration-300 text-sm sm:text-base font-normal tracking-wide select-none {line.text.trim() ? 'pointer-events-auto cursor-pointer hover:text-white/90 active:scale-[0.98]' : 'pointer-events-none'} {player.activeLyricIndex === i ? 'text-white opacity-100 [text-shadow:0_2px_12px_rgba(255,255,255,0.45)]' : 'text-white/35 opacity-70'}"
+                    class="w-full max-w-sm sm:max-w-md px-3 py-1.5 text-center leading-relaxed transition-[color,opacity,transform] duration-300 text-sm sm:text-base font-normal tracking-wide select-none cursor-pointer hover:text-white/90 active:scale-[0.98] {player.activeLyricIndex === i ? 'text-white opacity-100 [text-shadow:0_2px_12px_rgba(255,255,255,0.45)]' : 'text-white/35 opacity-70'}"
                   >
                     {line.text.trim() || '• • •'}
                   </p>
@@ -2211,7 +2641,7 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
-    class="fixed inset-0 z-[115] bg-black/70 backdrop-blur-xl flex items-end sm:items-center justify-center p-4"
+    class="fixed inset-0 z-[115] bg-black/82 flex items-end sm:items-center justify-center p-4"
     onclick={() => (showSleepTimerMenu = false)}
   >
     <div

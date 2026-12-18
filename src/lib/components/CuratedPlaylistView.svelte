@@ -184,7 +184,7 @@
   class="flex-1 h-full overflow-y-auto px-4 sm:px-6 md:px-8 pt-3 pb-24 exp-scroll-pb bg-black flex flex-col gap-6 font-sans select-none"
 >
   <!-- Top Nav Bar -->
-  <div class="flex items-center justify-between gap-3 sticky top-0 z-10 py-2 -mx-4 px-4 sm:-mx-6 sm:px-6 bg-black/85 backdrop-blur-xl">
+  <div class="flex items-center justify-between gap-3 sticky top-0 z-10 py-2 -mx-4 px-4 sm:-mx-6 sm:px-6 bg-black/94">
     <button
       type="button"
       onclick={() => navigationStore.popDetail()}

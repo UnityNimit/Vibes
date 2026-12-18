@@ -28,7 +28,7 @@ export interface BackHandler {
 }
 
 class NavigationStore {
-  private handlers = $state<BackHandler[]>([]);
+  private handlers: BackHandler[] = [];
 
   // Tab Navigation History Stack (e.g. ['search', 'liked', 'settings'])
   tabHistory = $state<string[]>(['search']);

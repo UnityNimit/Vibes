@@ -67,9 +67,14 @@
 <nav
   bind:this={navEl}
   aria-label="Primary"
-  class="fixed bottom-0 left-0 right-0 z-[42] bg-[#07070b]/78 backdrop-blur-2xl backdrop-saturate-150 shadow-[0_-10px_32px_rgba(0,0,0,0.75)] select-none font-sans will-change-[transform,opacity]"
+  class="fixed bottom-0 left-0 right-0 z-[42] bg-black select-none font-sans will-change-[transform,opacity]"
   style="height: calc(3.5rem + env(safe-area-inset-bottom, 0px)); padding-bottom: env(safe-area-inset-bottom, 0px);"
 >
+  <!-- Subtle upward AMOLED fade scrim so floating miniplayer pops cleanly above nav -->
+  <div
+    aria-hidden="true"
+    class="pointer-events-none absolute -top-7 left-0 right-0 h-7 bg-gradient-to-t from-black via-black/60 to-transparent"
+  ></div>
   <div class="relative grid grid-cols-4 h-14 max-w-lg mx-auto px-2">
     <!-- Sliding GPU active capsule indicator -->
     <div

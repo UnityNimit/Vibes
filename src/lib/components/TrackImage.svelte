@@ -1,3 +1,18 @@
+<script lang="ts" module>
+  // Shared memory of the last decoded URL per songId so opening Now Playing NEVER flashes a placeholder
+  const decodedThumbBySong = new Map<string, string>();
+  const MAX_DECODED_CACHE = 240;
+
+  function rememberDecodedThumb(songId: string | null | undefined, url: string) {
+    if (!songId || !url) return;
+    if (decodedThumbBySong.size >= MAX_DECODED_CACHE) {
+      const oldest = decodedThumbBySong.keys().next().value;
+      if (oldest) decodedThumbBySong.delete(oldest);
+    }
+    decodedThumbBySong.set(songId, url);
+  }
+</script>
+
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import Logo from './Logo.svelte';
@@ -36,14 +51,24 @@
 
   let localThumbUrl = $derived(savedStore.getLocalThumbAssetUrl(songId, src));
 
-  // Initialize or re-initialize candidate URLs when props or saved artwork change
+  let lastTrackedKey = '';
+
+  // Initialize or re-initialize candidate URLs without resetting decoded art unnecessarily
   $effect(() => {
     const urls = getHighQualityThumbCandidates(src, songId, highQuality, localThumbUrl);
-    candidateUrls = urls;
+    const cachedUrl = songId ? decodedThumbBySong.get(songId) : undefined;
+    // Put already-decoded URL first when present so mini->fullscreen morph ALWAYS paints sharp pixels on Frame 0!
+    const merged = cachedUrl && !urls.includes(cachedUrl) ? [cachedUrl, ...urls] : urls;
+    const key = `${songId || ''}::${src || ''}::${localThumbUrl || ''}::${highQuality ? 'hq' : 'lq'}`;
+    if (key === lastTrackedKey && candidateUrls.length > 0) return;
+    lastTrackedKey = key;
+
+    const sameSong = Boolean(songId && cachedUrl);
+    candidateUrls = merged;
     currentCandidateIndex = 0;
-    hasError = urls.length === 0;
+    hasError = merged.length === 0;
     isLetterboxed = false;
-    isLoaded = false;
+    isLoaded = sameSong;
     retryToken = 0;
     retryAttempts = 0;
     clearRetryTimer();
@@ -118,6 +143,7 @@
     hasError = false;
     retryAttempts = 0;
     clearRetryTimer();
+    rememberDecodedThumb(songId, img.currentSrc || effectiveSrc);
   }
 
   let effectiveSrc = $derived.by(() => {

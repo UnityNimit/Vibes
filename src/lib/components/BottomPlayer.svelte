@@ -33,6 +33,10 @@
   let bottomBarEl = $state<HTMLDivElement | null>(null);
   let miniDiscEl = $state<HTMLDivElement | null>(null);
   let miniSpinEl = $state<HTMLDivElement | null>(null);
+  let miniTitleEl = $state<HTMLDivElement | null>(null);
+  let miniArtistEl = $state<HTMLParagraphElement | null>(null);
+  let miniPlayEl = $state<HTMLDivElement | null>(null);
+  let miniWaveEl = $state<HTMLDivElement | null>(null);
 
   $effect(() => {
     const _ = useBottomNav;
@@ -210,7 +214,15 @@
   $effect(() => {
     const squircleMode = useBottomNav;
     if (isMobilePlayer && player.currentSong && bottomBarEl) {
-      mobilePlayerMorph.setMiniPlayerElements(bottomBarEl, miniDiscEl, squircleMode ? null : miniSpinEl, squircleMode);
+      mobilePlayerMorph.setMiniPlayerElements(
+        bottomBarEl,
+        miniDiscEl,
+        squircleMode ? null : miniSpinEl,
+        squircleMode,
+        squircleMode
+          ? { titleEl: miniTitleEl, artistEl: miniArtistEl, playEl: miniPlayEl, waveEl: miniWaveEl }
+          : undefined
+      );
     } else {
       mobilePlayerMorph.setMiniPlayerElements(null, null, null, false);
     }
@@ -491,24 +503,24 @@
     onpointercancel={handleDesktopPointerUp}
     onpointerleave={handleDesktopPointerLeave}
     onclickcapture={handleBarClickCapture}
-    class="fixed z-40 flex items-center justify-between select-none font-sans overflow-visible {useBottomNav
-      ? 'left-3 right-3 h-[3.9rem] rounded-2xl vibes-squircle bg-[#111118]/72 backdrop-blur-2xl backdrop-saturate-150 shadow-[0_14px_40px_rgba(0,0,0,0.8),inset_0_1px_0_rgba(255,255,255,0.12)] px-3.5 will-change-[transform,opacity]'
+    class="fixed z-40 flex select-none font-sans overflow-visible {useBottomNav
+      ? 'left-3 right-3 h-[4.65rem] flex-col justify-between rounded-2xl vibes-squircle bg-[#101016]/96 shadow-[0_14px_38px_rgba(0,0,0,0.88),inset_0_1px_0_rgba(255,255,255,0.10)] px-3.5 pt-1.5 pb-1 will-change-[transform,opacity]'
       : isMobilePlayer
-        ? 'left-0 right-0 bottom-0 bg-[#0a0a0c] will-change-[transform,opacity] px-4 shadow-2xl'
+        ? 'left-0 right-0 bottom-0 items-center justify-between bg-[#0a0a0c] will-change-[transform,opacity] px-4 shadow-2xl'
         : isExperimental
-          ? 'left-[4.75rem] right-4 bottom-3 h-[4.75rem] rounded-3xl vibes-squircle bg-[#0f0f15]/74 backdrop-blur-2xl backdrop-saturate-150 shadow-[0_18px_48px_rgba(0,0,0,0.84),inset_0_1px_0_rgba(255,255,255,0.10)] px-5 transition-[transform,opacity] duration-300 ' + (desktopHoverRatio !== null || isDesktopScrubbing ? 'cursor-ew-resize' : '')
-          : 'left-0 right-0 bottom-0 h-20 bg-black/95 backdrop-blur-2xl transition-[transform,opacity] duration-300 px-4 sm:px-6 shadow-2xl'}"
+          ? 'left-[4.75rem] right-4 bottom-3 h-[4.75rem] items-center justify-between rounded-3xl vibes-squircle bg-[#0f0f15]/92 shadow-[0_18px_48px_rgba(0,0,0,0.84),inset_0_1px_0_rgba(255,255,255,0.10)] px-5 transition-[transform,opacity] duration-300 ' + (desktopHoverRatio !== null || isDesktopScrubbing ? 'cursor-ew-resize' : '')
+          : 'left-0 right-0 bottom-0 h-20 items-center justify-between bg-black/95 transition-[transform,opacity] duration-300 px-4 sm:px-6 shadow-2xl'}"
     style="{useBottomNav ? 'bottom: calc(3.5rem + env(safe-area-inset-bottom, 0px) + 0.55rem); touch-action: none;' : isMobilePlayer ? 'height: calc(5rem + env(safe-area-inset-bottom, 0px)); padding-bottom: env(safe-area-inset-bottom, 0px); touch-action: none;' : ''}"
   >
-    {#if isExperimental}
-      <!-- Liquid Water Progress Fill spanning complete Experimental floating capsule -->
+    {#if isExperimental && !isMobilePlayer}
+      <!-- Liquid Water Progress Fill (Desktop Experimental only; Mobile uses unified 1:1 WaveProgressBar) -->
       <div
-        class="absolute inset-0 {isMobilePlayer ? 'rounded-2xl' : 'rounded-3xl'} vibes-squircle overflow-hidden pointer-events-none z-0"
+        class="absolute inset-0 rounded-3xl vibes-squircle overflow-hidden pointer-events-none z-0"
       >
         <LiquidProgressFill
-          variant={isMobilePlayer ? 'mobile' : 'desktop'}
-          overrideRatio={isMobilePlayer ? null : desktopScrubRatio}
-          hoverRatio={isMobilePlayer ? null : desktopHoverRatio}
+          variant="desktop"
+          overrideRatio={desktopScrubRatio}
+          hoverRatio={desktopHoverRatio}
           active={currentTab !== 'now_playing'}
         />
       </div>
@@ -538,7 +550,7 @@
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         onclick={onToggleNowPlaying}
-        class="flex items-center justify-between w-full h-full relative z-10 cursor-pointer"
+        class="flex items-center justify-between w-full {useBottomNav ? 'flex-1 min-h-0' : 'h-full'} relative z-10 cursor-pointer"
       >
         <!-- Left: Clean Squircle (Experimental) or Rotating Disc (Classic) + Title + Artist -->
         <div class="flex items-center {useBottomNav ? 'gap-3 pr-2' : 'gap-3 pr-3'} min-w-0 flex-1">
@@ -556,6 +568,7 @@
                 class="w-full h-full object-cover select-none pointer-events-none"
                 iconClass="w-5 h-5 text-neutral-500"
                 highQuality={false}
+                eager={true}
               />
 
               {#if player.isLoading}
@@ -603,30 +616,38 @@
           {/if}
 
           <!-- Title & Artist -->
-          <div class="flex flex-col min-w-0 flex-1 overflow-hidden {useBottomNav ? '[text-shadow:0_1px_3px_rgba(0,0,0,0.85)]' : ''}">
+          <div class="flex flex-col min-w-0 flex-1 overflow-hidden">
             <div class="flex items-center min-w-0">
               <div
-                bind:this={titleContainerEl}
-                class="flex-1 min-w-0 overflow-hidden relative"
-                style={isTitleOverflowing ? 'mask-image: linear-gradient(to right, black calc(100% - 16px), transparent 100%); -webkit-mask-image: linear-gradient(to right, black calc(100% - 16px), transparent 100%);' : ''}
+                bind:this={miniTitleEl}
+                class="flex-1 min-w-0 overflow-hidden relative text-sm leading-tight"
               >
-                {#if isTitleOverflowing}
-                  <div
-                    class="inline-flex marquee-track will-change-transform cursor-pointer"
-                    style="animation-duration: {marqueeDuration}s; animation-play-state: {isMobilePlayer && currentTab === 'now_playing' ? 'paused' : 'running'};"
-                  >
-                    <span class="pr-8 whitespace-nowrap text-sm font-medium text-white">{getCleanTitle(player.currentSong)}</span>
-                    <span class="pr-8 whitespace-nowrap text-sm font-medium text-white" aria-hidden="true">{getCleanTitle(player.currentSong)}</span>
-                  </div>
-                {:else}
-                  <p class="text-sm font-medium text-white truncate text-left block w-full">
-                    {getCleanTitle(player.currentSong)}
-                  </p>
-                {/if}
+                <div
+                  bind:this={titleContainerEl}
+                  class="w-full min-w-0 overflow-hidden relative"
+                  style={isTitleOverflowing ? 'mask-image: linear-gradient(to right, black calc(100% - 16px), transparent 100%); -webkit-mask-image: linear-gradient(to right, black calc(100% - 16px), transparent 100%);' : ''}
+                >
+                  {#if isTitleOverflowing}
+                    <div
+                      class="inline-flex marquee-track will-change-transform cursor-pointer"
+                      style="animation-duration: {marqueeDuration}s; animation-play-state: {isMobilePlayer && currentTab === 'now_playing' ? 'paused' : 'running'};"
+                    >
+                      <span class="pr-8 whitespace-nowrap text-sm {useBottomNav ? 'font-semibold' : 'font-medium'} text-white">{getCleanTitle(player.currentSong)}</span>
+                      <span class="pr-8 whitespace-nowrap text-sm {useBottomNav ? 'font-semibold' : 'font-medium'} text-white" aria-hidden="true">{getCleanTitle(player.currentSong)}</span>
+                    </div>
+                  {:else}
+                    <p class="text-sm {useBottomNav ? 'font-semibold' : 'font-medium'} text-white truncate text-left block w-full">
+                      {getCleanTitle(player.currentSong)}
+                    </p>
+                  {/if}
+                </div>
               </div>
             </div>
             <div class="flex items-center gap-2 mt-0.5 min-w-0">
-              <p class="text-xs {useBottomNav ? 'text-neutral-300/80' : 'text-neutral-400'} font-normal truncate">
+              <p
+                bind:this={miniArtistEl}
+                class="text-xs {useBottomNav ? 'text-neutral-400 font-medium' : 'text-neutral-400 font-normal'} truncate"
+              >
                 {getCleanArtist(player.currentSong)}
               </p>
               {#if jamStore.status === 'connected'}
@@ -659,12 +680,14 @@
             class="text-white active:scale-90 transition-transform duration-150 cursor-pointer flex items-center justify-center flex-shrink-0 {useBottomNav ? 'w-10 h-10 rounded-full hover:bg-white/10' : 'p-1'}"
             aria-label={player.isPlaying ? 'Pause' : 'Play'}
           >
-            <PlayPauseIcon
-              isPlaying={player.isPlaying}
-              isLoading={player.isLoading}
-              paused={isMobilePlayer && currentTab === 'now_playing'}
-              size={useBottomNav ? 28 : 30}
-            />
+            <div bind:this={miniPlayEl} class="inline-flex items-center justify-center flex-shrink-0">
+              <PlayPauseIcon
+                isPlaying={player.isPlaying}
+                isLoading={player.isLoading}
+                paused={isMobilePlayer && currentTab === 'now_playing'}
+                size={useBottomNav ? 28 : 30}
+              />
+            </div>
           </button>
 
           {#if !useBottomNav}
@@ -679,6 +702,21 @@
           {/if}
         </div>
       </div>
+
+      {#if useBottomNav}
+        <!-- Exact same unified WaveProgressBar tucked cleanly along bottom of floating capsule -->
+        <div
+          bind:this={miniWaveEl}
+          class="w-full h-[16px] flex items-center pointer-events-none flex-shrink-0 relative z-10"
+        >
+          <WaveProgressBar
+            height={16}
+            interactive={false}
+            class="w-full"
+            active={isMobilePlayer && currentTab !== 'now_playing'}
+          />
+        </div>
+      {/if}
     {:else}
       <!-- Left Section: Track Artwork & Info (Expanded width for song name) -->
       <div class="relative z-10 flex items-center gap-4 min-w-0 w-72 sm:w-80 md:w-96 flex-shrink-0">
@@ -904,7 +942,7 @@
         <div
           bind:this={playlistPopupEl}
           data-no-scrub="true"
-          class="absolute bottom-14 right-20 sm:right-28 w-60 bg-[#0e0e14]/95 rounded-2xl shadow-[0_20px_54px_rgba(0,0,0,0.9)] p-3 z-50 flex flex-col gap-2.5 backdrop-blur-2xl"
+          class="absolute bottom-14 right-20 sm:right-28 w-60 bg-[#0e0e14]/96 rounded-2xl shadow-[0_20px_54px_rgba(0,0,0,0.9)] p-3 z-50 flex flex-col gap-2.5"
         >
           <!-- Header: Clean Plus on Top Left (No Container), Title "Playlists", No Cross Button -->
           <div class="flex items-center gap-2 px-1">

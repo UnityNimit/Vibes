@@ -278,7 +278,7 @@
     <!-- Jamming Tab Title (Smoothly collapses while typing jam code) -->
     <div
       data-tauri-drag-region
-      class="flex items-center pointer-events-none overflow-hidden transition-all duration-200 {jamInputExpanded ? 'w-0 pl-0 opacity-0' : 'pl-2.5 sm:pl-6 opacity-100 flex-shrink-0'}"
+      class="flex items-center pointer-events-none overflow-hidden transition-all duration-200 {jamInputExpanded ? 'w-0 pl-0 opacity-0' : 'pl-3 sm:pl-6 opacity-100 flex-shrink-0'}"
     >
       <h1 class="text-[19px] sm:text-[26px] font-bold text-white tracking-tight font-sans select-none leading-none whitespace-nowrap">
         {currentTitle}
@@ -292,7 +292,7 @@
     <!-- Morphed TopBar Jam Code Input + Icon-Only Start Button -->
     <div
       data-tauri-drag-region="false"
-      class="flex items-center gap-1.5 mr-2 transition-all duration-200 {jamInputExpanded ? 'flex-1 min-w-0 ml-1' : 'flex-shrink-0'}"
+      class="flex items-center gap-1.5 mr-3 transition-all duration-200 {jamInputExpanded ? 'flex-1 min-w-0 ml-1' : 'flex-shrink-0'}"
     >
       <form
         onsubmit={handleHeaderJamSubmit}
@@ -387,7 +387,7 @@
         type="button"
         onclick={handleOpenMobileSearch}
         data-tauri-drag-region="false"
-        class="w-10 h-10 mr-2 rounded-full flex items-center justify-center text-neutral-300 hover:text-white hover:bg-white/[0.08] active:scale-90 transition-all cursor-pointer flex-shrink-0"
+        class="w-10 h-10 mr-3 rounded-full flex items-center justify-center text-neutral-300 hover:text-white hover:bg-white/[0.08] active:scale-90 transition-all cursor-pointer flex-shrink-0"
         title="Search"
         aria-label="Search"
       >
@@ -397,7 +397,7 @@
       </button>
     {:else if useMobileExpPlaylists}
       <!-- Right-edge Import & New Playlist Icons (Experimental Mobile UI) -->
-      <div class="flex items-center gap-1 mr-2 flex-shrink-0" data-tauri-drag-region="false">
+      <div class="flex items-center gap-1 mr-3 flex-shrink-0" data-tauri-drag-region="false">
         <button
           type="button"
           onclick={() => playlistStore.requestOpenImportModal()}

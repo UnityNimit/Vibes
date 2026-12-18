@@ -12,6 +12,7 @@
     isLoadingHighlight?: boolean;
     isPlaying: boolean;
     roundedClass?: string;
+    onVideoCameoChange?: (active: boolean) => void;
   }
 
   let {
@@ -22,7 +23,8 @@
     fallbackThumb = null,
     isLoadingHighlight = false,
     isPlaying,
-    roundedClass = ''
+    roundedClass = '',
+    onVideoCameoChange
   }: Props = $props();
 
   const INITIAL_DELAY_MS = 450;
@@ -322,6 +324,14 @@
     )
   );
   let showAmbientContainer = $derived(Boolean(enabled && cameoActive && (showVideoLayer || showCinemaFallback)));
+
+  $effect(() => {
+    const active = showVideoLayer;
+    onVideoCameoChange?.(active);
+    return () => {
+      if (active) onVideoCameoChange?.(false);
+    };
+  });
 </script>
 
 {#if (preload || enabled) && (hasLiveVideo || fallbackThumb)}
@@ -406,13 +416,13 @@
 
   @keyframes vibes-cinema-drift {
     0% {
-      transform: translate3d(-5%, -3%, 0) scale(1.06) rotate(-1deg);
+      transform: translate3d(-4%, -2.5%, 0) scale(1.16) rotate(-1deg);
     }
     50% {
-      transform: translate3d(5%, 3%, 0) scale(1.22) rotate(1.5deg);
+      transform: translate3d(4%, 2.5%, 0) scale(1.26) rotate(1.5deg);
     }
     100% {
-      transform: translate3d(-5%, -3%, 0) scale(1.06) rotate(-1deg);
+      transform: translate3d(-4%, -2.5%, 0) scale(1.16) rotate(-1deg);
     }
   }
 

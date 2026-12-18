@@ -1608,7 +1608,7 @@
               {/if}
 
               {#if isAlbum}
-                <span class="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/75 backdrop-blur-md text-[9px] font-mono uppercase tracking-wider text-neutral-200">
+                <span class="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/84 text-[9px] font-mono uppercase tracking-wider text-neutral-200">
                   Album
                 </span>
               {/if}
@@ -1845,7 +1845,7 @@
     role="presentation"
   >
     <div
-      class="fixed z-50 w-52 bg-neutral-900/95 rounded-2xl p-1.5 shadow-2xl backdrop-blur-xl flex flex-col gap-0.5 text-xs select-none anim-menu-pop font-sans"
+      class="fixed z-50 w-52 bg-[#121218]/98 rounded-2xl p-1.5 shadow-2xl flex flex-col gap-0.5 text-xs select-none anim-menu-pop font-sans"
       style="left: {contextMenuPos.x}px; top: {contextMenuPos.y}px;"
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => e.stopPropagation()}
@@ -1924,7 +1924,7 @@
 <!-- Universal Playlist Importer Modal (YouTube & Spotify) -->
 {#if showImportModal}
   <div
-    class="fixed inset-0 z-[100] bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+    class="fixed inset-0 z-[100] bg-black/85 flex items-center justify-center p-4"
     onclick={() => { if (!isImporting) { showImportModal = false; importError = null; } }}
     role="presentation"
   >

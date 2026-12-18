@@ -51,6 +51,7 @@
   let nowPlayingSheetEl = $state<HTMLDivElement | null>(null);
   let tabAnimClass = $state<string>('');
   let lastMobileTabSlot = 0;
+  let tabAnimToggle = false;
 
   function tabSlotOf(t: Tab): number | null {
     if (t === 'search') return 0;
@@ -64,12 +65,10 @@
     const slot = tabSlotOf(currentTab);
     if (!useBottomNav || slot === null) return;
     if (slot !== lastMobileTabSlot) {
-      const dir = slot > lastMobileTabSlot ? 'vibes-tab-enter-right' : 'vibes-tab-enter-left';
+      const dir = slot > lastMobileTabSlot ? 'right' : 'left';
       lastMobileTabSlot = slot;
-      tabAnimClass = '';
-      requestAnimationFrame(() => {
-        tabAnimClass = dir;
-      });
+      tabAnimToggle = !tabAnimToggle;
+      tabAnimClass = `vibes-tab-enter-${dir}-${tabAnimToggle ? 'a' : 'b'}`;
     }
   });
 
@@ -389,7 +388,7 @@
   {#if socialStore.incomingJoinRequests.length > 0}
     {@const req = socialStore.incomingJoinRequests[0]}
     <div class="fixed inset-x-0 top-[calc(env(safe-area-inset-top,0px)+3.25rem)] sm:top-4 z-[115] flex justify-center px-3 pointer-events-none select-none">
-      <div class="pointer-events-auto w-full max-w-[min(94vw,380px)] rounded-2xl bg-[#101015]/96 shadow-[0_16px_44px_rgba(0,0,0,0.9)] backdrop-blur-2xl p-2.5 flex items-center gap-3 anim-toast-down">
+      <div class="pointer-events-auto w-full max-w-[min(94vw,380px)] rounded-2xl bg-[#101016]/96 shadow-[0_16px_44px_rgba(0,0,0,0.9)] p-2.5 flex items-center gap-3 anim-toast-down">
         <div class="relative shrink-0">
           {#if req.fromPicture}
             <img
@@ -462,7 +461,7 @@
       class="fixed inset-x-0 z-[110] flex justify-center pointer-events-none px-4 select-none {toastPositionClass}"
     >
       <div
-        class="flex items-center gap-2 max-w-[min(88vw,320px)] px-3.5 py-1.5 rounded-full bg-[#121216]/92 text-neutral-100 text-[11px] font-medium shadow-[0_8px_24px_rgba(0,0,0,0.75)] backdrop-blur-xl tracking-wide {isMobileNowPlaying ? 'anim-toast-down' : 'anim-toast-up'}"
+        class="flex items-center gap-2 max-w-[min(88vw,320px)] px-3.5 py-1.5 rounded-full bg-[#121218]/96 text-neutral-100 text-[11px] font-medium shadow-[0_8px_24px_rgba(0,0,0,0.75)] tracking-wide {isMobileNowPlaying ? 'anim-toast-down' : 'anim-toast-up'}"
       >
         <span
           class="w-1.5 h-1.5 rounded-full flex-shrink-0 {navigationStore.toastTone === 'accent' ? 'bg-accent' : navigationStore.toastTone === 'error' ? 'bg-red-400' : 'bg-white/45'}"

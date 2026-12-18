@@ -37,9 +37,7 @@
     const y = Math.max(0, scroller.scrollTop);
     const ratio = Math.min(1, Math.max(0, (y - 68) / 130));
     if (stickyHeaderEl) {
-      stickyHeaderEl.style.backgroundColor = ratio > 0.02 ? `rgba(7, 7, 10, ${(ratio * 0.8).toFixed(3)})` : 'transparent';
-      stickyHeaderEl.style.backdropFilter = ratio > 0.08 ? 'blur(24px) saturate(1.4)' : 'none';
-      stickyHeaderEl.style.borderBottomColor = ratio > 0.05 ? `rgba(255, 255, 255, ${(ratio * 0.08).toFixed(3)})` : 'transparent';
+      stickyHeaderEl.style.backgroundColor = ratio > 0.02 ? `rgba(0, 0, 0, ${(ratio * 0.92).toFixed(3)})` : 'transparent';
     }
     if (stickyTitleEl) {
       stickyTitleEl.style.opacity = ratio.toFixed(3);
@@ -146,7 +144,7 @@
     data-tauri-drag-region={!isMobileView ? true : undefined}
     onmousedown={handleTopDragMouseDown}
     ondblclick={handleTopDragDblClick}
-    class="sticky top-0 z-30 w-full -mb-[calc(3.5rem+env(safe-area-inset-top,0px))] sm:-mb-16 transition-[backdrop-filter] duration-150 cursor-default"
+    class="sticky top-0 z-30 w-full -mb-[calc(3.5rem+env(safe-area-inset-top,0px))] sm:-mb-16 transition-[background-color] duration-150 cursor-default"
     style="padding-top: {isMobileView ? 'env(safe-area-inset-top, 0px)' : '0px'};"
   >
     <div class="h-14 sm:h-16 px-4 sm:px-6 md:px-8 {isMobileView ? '' : 'pr-40'} flex items-center justify-between gap-3">
@@ -154,7 +152,7 @@
         type="button"
         data-tauri-drag-region="false"
         onclick={() => navigationStore.popDetail()}
-        class="flex items-center gap-1.5 h-9 pl-2.5 pr-3.5 rounded-full text-xs font-medium text-neutral-100 hover:text-white bg-black/50 hover:bg-black/68 backdrop-blur-xl shadow-[0_6px_20px_rgba(0,0,0,0.45)] transition-all cursor-pointer active:scale-95 flex-shrink-0"
+        class="flex items-center gap-1.5 h-9 pl-2.5 pr-3.5 rounded-full text-xs font-medium text-neutral-100 hover:text-white bg-[#0e0e14]/92 hover:bg-[#171721] shadow-[0_6px_20px_rgba(0,0,0,0.45)] transition-all cursor-pointer active:scale-95 flex-shrink-0"
       >
         <BackIcon size={17} strokeWidth={2.1} />
         <span>Back</span>
@@ -175,7 +173,7 @@
         onclick={handleTogglePin}
         class="flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-medium transition-all cursor-pointer active:scale-95 flex-shrink-0 shadow-[0_6px_20px_rgba(0,0,0,0.4)] {isPinned
           ? 'bg-accent text-accent-contrast shadow-[0_0_20px_var(--accent-glow)]'
-          : 'bg-black/50 text-neutral-100 hover:bg-black/68 backdrop-blur-xl'}"
+          : 'bg-[#0e0e14]/92 text-neutral-100 hover:bg-[#171721]'}"
         title={isPinned ? 'Unpin artist from library' : 'Pin artist to library'}
       >
         <svg class="w-3.5 h-3.5 {isPinned ? 'fill-current' : 'stroke-current fill-none'}" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -227,7 +225,7 @@
 
       <div class="flex flex-col gap-2.5 min-w-0 flex-1">
         <div class="flex items-center gap-2 flex-wrap">
-          <span class="text-[10px] font-mono tracking-widest uppercase px-2.5 py-0.5 rounded-full bg-white/[0.1] backdrop-blur-md text-neutral-100">
+          <span class="text-[10px] font-mono tracking-widest uppercase px-2.5 py-0.5 rounded-full bg-white/[0.12] text-neutral-100">
             Artist
           </span>
           {#if detail?.monthly_listeners}
@@ -257,7 +255,7 @@
             <button
               type="button"
               onclick={shuffleTopSongs}
-              class="p-2.5 rounded-full bg-white/[0.12] hover:bg-white/[0.2] backdrop-blur-md text-neutral-100 hover:text-white transition-all cursor-pointer active:scale-95"
+              class="p-2.5 rounded-full bg-white/[0.14] hover:bg-white/[0.22] text-neutral-100 hover:text-white transition-all cursor-pointer active:scale-95"
               title="Shuffle top songs"
               aria-label="Shuffle top songs"
             >

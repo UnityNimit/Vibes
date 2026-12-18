@@ -81,9 +81,7 @@
     const y = Math.max(0, scroller.scrollTop);
     const ratio = Math.min(1, Math.max(0, (y - 68) / 130));
     if (stickyHeaderEl) {
-      stickyHeaderEl.style.backgroundColor = ratio > 0.02 ? `rgba(7, 7, 10, ${(ratio * 0.8).toFixed(3)})` : 'transparent';
-      stickyHeaderEl.style.backdropFilter = ratio > 0.08 ? 'blur(24px) saturate(1.4)' : 'none';
-      stickyHeaderEl.style.borderBottomColor = ratio > 0.05 ? `rgba(255, 255, 255, ${(ratio * 0.08).toFixed(3)})` : 'transparent';
+      stickyHeaderEl.style.backgroundColor = ratio > 0.02 ? `rgba(0, 0, 0, ${(ratio * 0.92).toFixed(3)})` : 'transparent';
     }
     if (stickyTitleEl) {
       stickyTitleEl.style.opacity = ratio.toFixed(3);
@@ -344,7 +342,7 @@
     data-tauri-drag-region={!isMobileView ? true : undefined}
     onmousedown={handleTopDragMouseDown}
     ondblclick={handleTopDragDblClick}
-    class="sticky top-0 z-30 w-full -mb-[calc(3.5rem+env(safe-area-inset-top,0px))] sm:-mb-16 transition-[backdrop-filter] duration-150 cursor-default"
+    class="sticky top-0 z-30 w-full -mb-[calc(3.5rem+env(safe-area-inset-top,0px))] sm:-mb-16 transition-[background-color] duration-150 cursor-default"
     style="padding-top: {isMobileView ? 'env(safe-area-inset-top, 0px)' : '0px'};"
   >
     <div class="h-14 sm:h-16 px-4 sm:px-6 md:px-8 {isMobileView ? '' : 'pr-40'} flex items-center justify-between gap-3">
@@ -352,7 +350,7 @@
         type="button"
         data-tauri-drag-region="false"
         onclick={() => navigationStore.popDetail()}
-        class="flex items-center gap-1.5 h-9 pl-2.5 pr-3.5 rounded-full text-xs font-medium text-neutral-100 hover:text-white bg-black/50 hover:bg-black/68 backdrop-blur-xl shadow-[0_6px_20px_rgba(0,0,0,0.45)] transition-all cursor-pointer active:scale-95 flex-shrink-0"
+        class="flex items-center gap-1.5 h-9 pl-2.5 pr-3.5 rounded-full text-xs font-medium text-neutral-100 hover:text-white bg-[#0e0e14]/92 hover:bg-[#171721] shadow-[0_6px_20px_rgba(0,0,0,0.45)] transition-all cursor-pointer active:scale-95 flex-shrink-0"
       >
         <BackIcon size={17} strokeWidth={2.1} />
         <span>Back</span>
@@ -376,7 +374,7 @@
         data-tauri-drag-region="false"
         onclick={() => fetchProfile(true)}
         disabled={isLoading}
-        class="flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-medium bg-black/50 hover:bg-black/68 backdrop-blur-xl text-neutral-100 hover:text-white shadow-[0_6px_20px_rgba(0,0,0,0.4)] transition-all cursor-pointer active:scale-95 disabled:opacity-50 flex-shrink-0"
+        class="flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-medium bg-[#0e0e14]/92 hover:bg-[#171721] text-neutral-100 hover:text-white shadow-[0_6px_20px_rgba(0,0,0,0.4)] transition-all cursor-pointer active:scale-95 disabled:opacity-50 flex-shrink-0"
         title="Refresh friend profile"
         aria-label="Refresh friend profile"
       >
@@ -472,18 +470,18 @@
 
       <div class="flex flex-col gap-2.5 min-w-0 flex-1">
         <div class="flex items-center gap-2 flex-wrap">
-          <span class="text-[10px] font-mono tracking-widest uppercase px-2.5 py-0.5 rounded-full bg-white/[0.12] backdrop-blur-md text-neutral-100">
+          <span class="text-[10px] font-mono tracking-widest uppercase px-2.5 py-0.5 rounded-full bg-white/[0.14] text-neutral-100">
             Friend
           </span>
           {#if friendCode}
             <span class="text-xs text-neutral-300/80 font-mono">#{friendCode}</span>
           {/if}
           {#if isGhost}
-            <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/[0.1] backdrop-blur-md text-neutral-200 text-[10px] font-medium">
+            <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/[0.12] text-neutral-200 text-[10px] font-medium">
               Ghost Mode
             </span>
           {:else if isOnline}
-            <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 backdrop-blur-md text-emerald-300 text-[10px] font-medium">
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/22 text-emerald-300 text-[10px] font-medium">
               <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
               Live
             </span>
@@ -492,7 +490,7 @@
             <button
               type="button"
               onclick={openTasteMatchCard}
-              class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-accent/20 hover:bg-accent/30 backdrop-blur-md text-accent text-[10px] font-semibold transition-all cursor-pointer active:scale-95"
+              class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-accent/22 hover:bg-accent/32 text-accent text-[10px] font-semibold transition-all cursor-pointer active:scale-95"
               title="Share Taste Match story card"
             >
               <span>{tasteMatch.percent}% Match</span>
@@ -533,7 +531,7 @@
               <button
                 type="button"
                 onclick={shuffleTopSongs}
-                class="p-2.5 rounded-full bg-white/[0.12] hover:bg-white/[0.2] backdrop-blur-md text-neutral-100 hover:text-white transition-all cursor-pointer active:scale-95"
+                class="p-2.5 rounded-full bg-white/[0.14] hover:bg-white/[0.22] text-neutral-100 hover:text-white transition-all cursor-pointer active:scale-95"
                 title="Shuffle friend's top songs"
                 aria-label="Shuffle friend's top songs"
               >
@@ -549,7 +547,7 @@
           {/if}
 
           {#if inSameJam}
-            <span class="px-3.5 py-2 rounded-full bg-accent/18 backdrop-blur-md text-accent text-xs font-medium">
+            <span class="px-3.5 py-2 rounded-full bg-accent/20 text-accent text-xs font-medium">
               In Jam Together
             </span>
           {:else if isOnline}
@@ -558,7 +556,7 @@
               onclick={() => socialStore.inviteFriendToJam(getJamActionFriend())}
               disabled={hasInvitedJam}
               class="px-4 py-2 rounded-full text-xs font-medium transition-all cursor-pointer active:scale-95 {hasInvitedJam
-                ? 'bg-white/[0.06] text-neutral-400 backdrop-blur-md'
+                ? 'bg-white/[0.08] text-neutral-400'
                 : 'bg-white text-black hover:bg-neutral-200 shadow-[0_8px_24px_rgba(0,0,0,0.35)]'}"
             >
               {hasInvitedJam ? 'Invited' : 'Invite to Jam'}
@@ -568,9 +566,9 @@
                 type="button"
                 onclick={() => socialStore.requestJoinFriend(getJamActionFriend())}
                 disabled={hasRequestedJoin}
-                class="px-4 py-2 rounded-full text-xs font-medium transition-all cursor-pointer active:scale-95 backdrop-blur-md {hasRequestedJoin
-                  ? 'bg-white/[0.06] text-neutral-400'
-                  : 'bg-white/[0.12] text-white hover:bg-white/[0.2]'}"
+                class="px-4 py-2 rounded-full text-xs font-medium transition-all cursor-pointer active:scale-95 {hasRequestedJoin
+                  ? 'bg-white/[0.08] text-neutral-400'
+                  : 'bg-white/[0.14] text-white hover:bg-white/[0.22]'}"
               >
                 {hasRequestedJoin ? 'Requested' : 'Join Jam'}
               </button>

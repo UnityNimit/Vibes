@@ -169,6 +169,5 @@
 
   .back-path {
     pointer-events: none;
-    will-change: d;
   }
 </style>

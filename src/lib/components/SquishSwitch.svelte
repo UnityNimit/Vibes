@@ -63,17 +63,25 @@
   const on = $derived(isControlled ? checked : inner);
 
   let dragging = $state(false);
-  let x = $state(0);
-  let vx = $state(0);
-  let flow = $state(0);
-  let flowV = $state(0);
-  let swell = $state(1);
-  let swellV = $state(0);
-  let targetSwell = $state(1);
-  let scaleX = $state(1);
-  let scaleY = $state(1);
+  // Plain non-reactive physics state so 240Hz spring sub-stepping causes ZERO Svelte signal churn
+  let x = 0;
+  let vx = 0;
+  let flow = 0;
+  let flowV = 0;
+  let swell = 1;
+  let swellV = 0;
+  let targetSwell = 1;
+  let scaleX = 1;
+  let scaleY = 1;
 
   let trackRef: HTMLElement | null = $state(null);
+  let thumbRef: HTMLSpanElement | null = $state(null);
+
+  function applyThumbTransform() {
+    if (thumbRef) {
+      thumbRef.style.transform = `translate3d(${x.toFixed(2)}px, 0, 0) scale(${scaleX.toFixed(3)}, ${scaleY.toFixed(3)})`;
+    }
+  }
   let autoId = 'ss-' + Math.random().toString(36).slice(2, 9);
   const buttonId = $derived(id ?? autoId);
 
@@ -127,6 +135,7 @@
       swellV = 0;
       scaleX = 1;
       scaleY = 1;
+      applyThumbTransform();
       return;
     }
 
@@ -180,7 +189,9 @@
       swellV = 0;
       scaleX = targetSwell;
       scaleY = targetSwell;
+      applyThumbTransform();
     } else {
+      applyThumbTransform();
       raf = requestAnimationFrame(tick);
     }
   }
@@ -228,6 +239,7 @@
     grip.lastTime = now;
     vx = (nx - x) / dt;
     x = nx;
+    applyThumbTransform();
     commit(nx > mid);
     startLoop();
   }
@@ -279,6 +291,7 @@
       inner = defaultChecked;
     }
     x = on ? max : min;
+    applyThumbTransform();
     startLoop();
 
     return () => {
@@ -338,13 +351,10 @@
       class="relative block [width:var(--ss-w)] [height:var(--ss-h)] [border-radius:var(--ss-r)] [background:var(--ss-track)] [transition:background-color_var(--ss-fade)_ease] group-data-[on]:[background:var(--ss-track-on)] motion-reduce:[transition-duration:1ms]"
     >
       <span
+        bind:this={thumbRef}
         class="absolute left-0 [top:var(--ss-inset)] [width:var(--ss-thumb)] [height:var(--ss-thumb)] [border-radius:var(--ss-thumb-r)] [background:var(--ss-thumb-color)] [transition:background-color_var(--ss-fade)_ease] group-data-[on]:[background:var(--ss-thumb-on)] motion-reduce:[transition-duration:1ms] pointer-events-none"
         aria-hidden="true"
-        style="
-          transform: translate3d({x.toFixed(2)}px, 0, 0) scale({scaleX.toFixed(3)}, {scaleY.toFixed(3)});
-          transform-origin: center center;
-          will-change: transform;
-        "
+        style="transform-origin: center center; will-change: transform;"
       ></span>
     </span>
   </button>

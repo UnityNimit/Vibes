@@ -19,17 +19,19 @@
 
   $effect(() => {
     const nextBlob = open ? blob : null;
-    if (previewUrl) {
-      URL.revokeObjectURL(previewUrl);
+    if (!nextBlob) {
       previewUrl = null;
+      return;
     }
-    if (nextBlob) {
-      previewUrl = URL.createObjectURL(nextBlob);
-    }
+    const url = URL.createObjectURL(nextBlob);
+    previewUrl = url;
+    return () => {
+      URL.revokeObjectURL(url);
+    };
   });
 
   onDestroy(() => {
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = null;
   });
 
   async function handleShare() {
@@ -82,7 +84,7 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
-    class="fixed inset-0 z-[120] bg-black/85 backdrop-blur-2xl flex items-center justify-center p-4 sm:p-6"
+    class="fixed inset-0 z-[120] bg-black/88 flex items-center justify-center p-4 sm:p-6"
     onclick={onClose}
   >
     <div
